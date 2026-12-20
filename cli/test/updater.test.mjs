@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, readlinkSync, realpathSync, symlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, lstatSync, readlinkSync, realpathSync, renameSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -117,6 +117,68 @@ test('manifest is a framework file and stale manifests are planned for refresh',
   applyUpdate(source, target, plan);
   assert.deepEqual(readFileSync(path.join(target, 'manifest.json')), readFileSync(path.join(source, 'manifest.json')));
 });
+
+test('library updater accepts an aliased ancestor above the template and target roots', async t => {
+  const { planUpdate, applyUpdate } = await import(new URL('./lib/updater.js', pathToFileURL(bin)).href);
+  const root = fixture(t);
+  const real = path.join(root, 'real');
+  const alias = path.join(root, 'alias');
+  put(real, 'bundle/.agents/CORE_RULES.md', 'new framework');
+  put(real, 'bundle/.agents/modules/new.md', 'new module');
+  put(real, 'bundle/.agents/PROJECT_RULES.md', 'template project');
+  put(real, 'project/.agents/CORE_RULES.md', 'old framework');
+  put(real, 'project/.agents/PROJECT_RULES.md', 'custom project\r\n');
+  symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const source = path.join(alias, 'bundle', '.agents');
+  const target = path.join(alias, 'project', '.agents');
+  const realTarget = path.join(real, 'project', '.agents');
+  const before = snapshot(root);
+
+  const plan = planUpdate(source, target);
+  assert.deepEqual(plan, {
+    files: [
+      { relPath: 'CORE_RULES.md', layer: 'framework', action: 'updated' },
+      { relPath: 'modules/new.md', layer: 'framework', action: 'created' },
+    ],
+    skipped: ['PROJECT_RULES.md'],
+    orphans: [],
+  });
+  assert.deepEqual(snapshot(root), before, 'planning is read-only');
+  applyUpdate(source, target, plan);
+  assert.equal(readFileSync(path.join(realTarget, 'CORE_RULES.md'), 'utf8'), 'new framework');
+  assert.equal(readFileSync(path.join(realTarget, 'modules/new.md'), 'utf8'), 'new module');
+  assert.deepEqual(snapshot(root)['real/project/.agents/PROJECT_RULES.md'], before['real/project/.agents/PROJECT_RULES.md']);
+});
+
+for (const side of ['template', 'target']) {
+  for (const rel of ['.agents', '.agents/modules']) {
+    test(`library updater rejects a link at ${side}/${rel} under an aliased ancestor`, async t => {
+      const { planUpdate, applyUpdate } = await import(new URL('./lib/updater.js', pathToFileURL(bin)).href);
+      const root = fixture(t);
+      const real = path.join(root, 'real');
+      const alias = path.join(root, 'alias');
+      for (const [tree, value] of [['template', 'new'], ['target', 'old']]) {
+        put(real, `${tree}/.agents/CORE_RULES.md`, value);
+        put(real, `${tree}/.agents/modules/example.md`, value);
+      }
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+      symlinkSync(real, alias, linkType);
+      const source = path.join(alias, 'template', '.agents');
+      const target = path.join(alias, 'target', '.agents');
+      const plan = planUpdate(source, target);
+      const linked = path.join(real, side, rel);
+      const relocated = path.join(root, 'relocated');
+      renameSync(linked, relocated);
+      symlinkSync(relocated, linked, linkType);
+
+      const before = snapshot(root);
+      const expected = { message: `Unsafe symbolic link: ${path.join(alias, side, rel)}` };
+      assert.throws(() => planUpdate(source, target), expected);
+      assert.throws(() => applyUpdate(source, target, plan), expected);
+      assert.deepEqual(snapshot(root), before, 'refusal must not mutate either tree');
+    });
+  }
+}
 
 for (const command of [['update', '--yes'], ['update', '--dry-run'], ['init', '--force', '--yes']]) {
   for (const hazard of ['.agents', '.agents/CORE_RULES.md', '.agents/modules', '.agents/modules/git-substrate.md', '.agents/modules/extra-link', 'CLAUDE.md', 'AGENTS.md', '.gitignore', 'malformed-schemas', 'malformed-guideline']) {

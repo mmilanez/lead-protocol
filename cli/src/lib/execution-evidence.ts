@@ -11,22 +11,27 @@ export interface ExecutionEvidence {
   unresolved?: string[];
 }
 
+/** The evidence content was refused; schema loading and other I/O failures are plain errors. */
+export class EvidenceRefusal extends Error {}
+
 /** Structural validation only: a valid record is not proof that commands ran. */
 export function validateEvidence(data: unknown, schemasDir: string): ExecutionEvidence {
-  try {
-    const schema = JSON.parse(readFileSync(path.join(schemasDir, "execution-evidence.schema.json"), "utf8"));
-    const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false });
-    const validate = ajv.compile(schema);
-    if (!validate(data)) throw new Error(ajv.errorsText(validate.errors, { dataVar: "execution_evidence" }));
-    return data as ExecutionEvidence;
-  } catch (error) {
-    throw new Error(`Invalid execution evidence: ${(error as Error).message}`);
-  }
+  const ajv = new Ajv2020({ allErrors: true, strict: true, strictRequired: false });
+  let validate: ReturnType<typeof ajv.compile>;
+  try { validate = ajv.compile(JSON.parse(readFileSync(path.join(schemasDir, "execution-evidence.schema.json"), "utf8"))); }
+  catch (error) { throw new Error(`Invalid execution evidence: ${(error as Error).message}`); }
+  if (!validate(data)) throw new EvidenceRefusal(`Invalid execution evidence: ${ajv.errorsText(validate.errors, { dataVar: "execution_evidence" })}`);
+  return data as ExecutionEvidence;
 }
 
+/** A file that cannot be read is a plain error; a file that was read but is not JSON is refused. */
 export function loadEvidence(file: string): unknown {
-  try { return JSON.parse(readFileSync(file, "utf8")); }
-  catch (error) { throw new Error(`Invalid execution evidence JSON at ${file}: ${(error as Error).message}`); }
+  const invalid = (error: unknown) => `Invalid execution evidence JSON at ${file}: ${(error as Error).message}`;
+  let text: string;
+  try { text = readFileSync(file, "utf8"); }
+  catch (error) { throw new Error(invalid(error)); }
+  try { return JSON.parse(text); }
+  catch (error) { throw new EvidenceRefusal(invalid(error)); }
 }
 
 function sorted(value: unknown): unknown {
@@ -63,15 +68,17 @@ export function parseEvidenceMarkdown(markdown: string, schemasDir: string): Exe
     offset += rawLine.length + 1;
   }
   if (headings.length === 0) return undefined;
-  if (headings.length !== 1) throw new Error("Duplicate execution evidence sections");
+  if (headings.length !== 1) throw new EvidenceRefusal("Duplicate execution evidence sections");
   const section = markdown.slice(headings[0]);
   const match = /^\s*```json\r?\n([\s\S]*?)\r?\n```[ \t]*(?:\r?\n|$)/.exec(section);
-  if (!match) throw new Error("Malformed execution evidence JSON section");
-  try {
-    const envelope = JSON.parse(match[1]);
-    if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) || Object.keys(envelope).length !== 1 || !Object.hasOwn(envelope, "execution_evidence")) throw new Error("expected only execution_evidence in envelope");
-    return validateEvidence(envelope.execution_evidence, schemasDir);
-  } catch (error) { throw new Error(`Invalid execution evidence section: ${(error as Error).message}`); }
+  if (!match) throw new EvidenceRefusal("Malformed execution evidence JSON section");
+  const invalid = (reason: string) => `Invalid execution evidence section: ${reason}`;
+  let envelope: unknown;
+  try { envelope = JSON.parse(match[1]); }
+  catch (error) { throw new EvidenceRefusal(invalid((error as Error).message)); }
+  if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) || Object.keys(envelope).length !== 1 || !Object.hasOwn(envelope, "execution_evidence")) throw new EvidenceRefusal(invalid("expected only execution_evidence in envelope"));
+  try { return validateEvidence((envelope as { execution_evidence: unknown }).execution_evidence, schemasDir); }
+  catch (error) { throw new (error instanceof EvidenceRefusal ? EvidenceRefusal : Error)(invalid((error as Error).message)); }
 }
 
 export function parseCloseReceiptEvidence(receipt: unknown, schemasDir: string): ExecutionEvidence | undefined {

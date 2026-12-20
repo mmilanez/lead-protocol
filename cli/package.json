@@ -1,6 +1,6 @@
 {
   "name": "@leadsolutions/lead-protocol",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "CLI tooling for the Lead Protocol — multi-agent coordination framework",
   "type": "module",
   "bin": {
@@ -13,7 +13,7 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/session-lifecycle.test.mjs test/status.test.mjs test/validate.test.mjs test/release-metadata.test.mjs test/updater.test.mjs test/execution-evidence.test.mjs test/evidence-cli.test.mjs test/git-merge.test.mjs test/init-index.test.mjs test/project-seeds.test.mjs test/first-run.test.mjs test/guideline-placement.test.mjs",
+    "test": "npm run build && node --test test/session-lifecycle.test.mjs test/status.test.mjs test/validate.test.mjs test/validator-timestamp.test.mjs test/release-metadata.test.mjs test/updater.test.mjs test/execution-evidence.test.mjs test/evidence-cli.test.mjs test/git-merge.test.mjs test/init-index.test.mjs test/project-seeds.test.mjs test/first-run.test.mjs test/pytest-skip-summary.test.mjs test/source-sentinel.test.mjs test/package-smoke.test.mjs test/guideline-placement.test.mjs test/laravel-boost-warning.test.mjs",
     "test:pack": "node scripts/test-pack.mjs",
     "sync:manifest": "node scripts/sync-manifest.mjs",
     "prepublishOnly": "npm run build"

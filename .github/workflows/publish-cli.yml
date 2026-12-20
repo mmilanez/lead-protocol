@@ -67,6 +67,14 @@ jobs:
         run: npm ci
         working-directory: cli
 
+      - name: Set up Python for package verification
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python test dependencies
+        run: python -m pip install -r .agents/scripts/requirements-test.txt
+
       - name: Verify package
         run: |
           npm run typecheck

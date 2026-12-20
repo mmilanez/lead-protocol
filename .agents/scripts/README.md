@@ -12,6 +12,22 @@ Part of the Lead Protocol framework. Copied verbatim on every `§M-meta-6` promo
 | `migrate_to_v2.py` | One-time migration tool for consumer projects upgrading from v1.x to v2.0.0. Moves `agent_log/*` into the new three-layer layout, converts `decisions.json` (array) to `decisions.jsonl` (one object per line), and promotes `checkpoints/` and `sessions/` to the project level. |
 | `conftest.py` | Pytest configuration for the validator test suite. |
 | `test_validate_state.py` | Unit tests for the validator. Run with `pytest .agents/scripts/ -v`. |
+| `requirements-test.txt` | Python dependencies for running the framework tests. |
+
+### Running the framework tests
+
+From the project root, in a Python environment with Git available:
+
+```text
+python -m pip install -r .agents/scripts/requirements-test.txt
+python -m pytest .agents/scripts/ -q -rs
+```
+
+The installed suite tests the framework without depending on a project's own
+README, INDEX, or rules. Tests of the Lead Protocol release source and its
+canonical seeds run only in the checkout marked by `.lead-protocol-source`.
+They report explicit skips in consumer projects. To validate your project
+state separately, run `python .agents/scripts/validate_state.py`.
 
 ## Distribution (opt-in, safe to delete)
 
@@ -58,7 +74,7 @@ would reject the commit intended to record them. CI can exercise the checker
 tests, but a fresh CI checkout cannot detect uncommitted files left on another
 machine; detached CI checkouts explicitly skip this working-directory check.
 
-See [the v2.x adoption addendum](https://github.com/mmilanez/lead-protocol/blob/v2.5.0/docs/MIGRATION-v2.md#v2x-adoption-addendum-append-only-state)
+See [the v2.x adoption addendum](https://github.com/mmilanez/lead-protocol/blob/v2.6.0/docs/MIGRATION-v2.md#v2x-adoption-addendum-append-only-state)
 for existing-project adoption and the limitations of union merging.
 
 See `.agents/modules/git-substrate.md` → *"Optional tooling that ships with the template"* for the full list of opt-in tooling that ships with the template and when to keep or drop each file.

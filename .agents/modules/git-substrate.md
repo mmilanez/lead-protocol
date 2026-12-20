@@ -1,6 +1,6 @@
 # modules/git-substrate.md — Git / pull-request substrate rules
 
-> Version: 1.4.0 | Updated: 2026-09-14 | Protocol: Lead Protocol v2.0.1+
+> Version: 1.4.1 | Updated: 2026-12-20 | Protocol: Lead Protocol v2.0.1+
 > Scope: Opt-in module. Activate via `PROJECT_RULES.md §J8 Active modules: git-substrate`.
 > Applies to: repositories hosted on a git platform with pull-request support (GitHub, GitLab, Bitbucket, etc.).
 
@@ -42,7 +42,7 @@ When a pull request modifies `.agents/PROTOCOL_RULES.md` (the kernel that shapes
 
 Rationale: the README is the entry point for external users evaluating the protocol. A merged change to the framework with a stale README misrepresents the project. Keeping both in one PR means one approval covers both, and the author (agent or human) edits the README while context is still fresh.
 
-Enforcement: a CI check (`.github/workflows/readme-sync.yml`) fails the PR when `.agents/PROTOCOL_RULES.md` is touched but `README.md` is not. Override for genuinely internal-only changes: add the label `readme-sync-not-required` to the PR (use sparingly — typo fixes, internal clarifications with no external-visible effect).
+Enforcement: the rule binds authors and reviewers whenever this module is active, whether or not anything automates it. The template does not ship a README-sync CI check, and `lead-protocol init` / `update` install no `.github/` files, so do not assume such a check exists unless your project added one. Without automation, the reviewer confirms that a PR touching `.agents/PROTOCOL_RULES.md` also updates `README.md`. A project that wants CI enforcement can add the opt-in example workflow described under *Optional tooling that ships with the template* below; it fails the PR when `.agents/PROTOCOL_RULES.md` is touched but `README.md` is not. Override for genuinely internal-only changes: with the example workflow, add the label `readme-sync-not-required` to the PR; without it, state the reason in the PR description (use sparingly — typo fixes, internal clarifications with no external-visible effect).
 
 Scope: this rule applies only to `.agents/PROTOCOL_RULES.md`. Changes to `PROJECT_RULES.md`, operational state files, module files, and docs do not trigger it. A meta-repo may extend this to the template copy — see `modules/meta-repo.md §M-meta-6`.
 
@@ -137,6 +137,36 @@ These files are included in the template as conveniences for projects whose subs
 
 - `.pre-commit-config.yaml` (at template root) — pre-commit.com scaffold that wires `validate_state.py` as a pre-commit hook. Safe to delete if you use a different hook manager (husky, lefthook) or no hook manager.
 - `.agents/scripts/.pre-commit-hooks.yaml` — hook manifest for publishing this repo as a reusable pre-commit source (so downstream projects can `- repo: https://github.com/…/lead-protocol`). Safe to delete if you are not distributing hooks.
+
+**Opt-in example, not shipped — README-sync CI check (§M-git-3).** No workflow file for this check ships with the template, and the CLI installs no `.github/` files. A GitHub-hosted project that wants §M-git-3 enforced in CI can add a workflow such as `.github/workflows/readme-sync.yml` itself. The example below assumes the PR targets `main` and that `README.md` and `.agents/` sit at the repository root; adapt the branch, paths, and label to your project. Removing it later breaks nothing in the kernel or in this module's rules.
+
+```yaml
+name: README sync check
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+jobs:
+  readme-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Require README.md when .agents/PROTOCOL_RULES.md changes
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'readme-sync-not-required') }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          if echo "$changed" | grep -qxF '.agents/PROTOCOL_RULES.md' && ! echo "$changed" | grep -qxF 'README.md'; then
+            echo "::error::.agents/PROTOCOL_RULES.md changed but README.md did not (git-substrate §M-git-3)."
+            exit 1
+          fi
+```
 
 The framework validator itself (`.agents/scripts/validate_state.py`) is **not** opt-in — it is part of the framework and runs independently of any hook tooling (e.g., invoked manually or from CI). The migration script `.agents/scripts/migrate_to_v2.py` is also part of the framework (one-time v1.x → v2.0.0 upgrade tool) and not opt-in.
 

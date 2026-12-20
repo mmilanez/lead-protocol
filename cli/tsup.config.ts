@@ -6,6 +6,7 @@ export default defineConfig({
     index: "src/index.ts",
     "lib/execution-evidence": "src/lib/execution-evidence.ts",
     "lib/session-lifecycle": "src/lib/session-lifecycle.ts",
+    "lib/validator": "src/lib/validator.ts",
   },
   format: ["esm"],
   target: "node18",

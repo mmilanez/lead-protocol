@@ -40,8 +40,9 @@ export interface UpdatePlan {
 }
 
 /** Recursively list files under `root` as `/`-separated relative paths. */
-function walkFiles(root: string, excludeLocal = false): string[] {
-  preflightPath(root, "directory");
+function walkFiles(dirPath: string, excludeLocal = false, boundary = dirPath): string[] {
+  const root = path.resolve(dirPath);
+  preflightPath(root, "directory", boundary);
   if (!existsSync(root)) return [];
   const files: string[] = [];
 
@@ -70,12 +71,13 @@ export function isFrameworkPath(relPath: string): boolean {
   return FRAMEWORK_ROOT_FILES.includes(top) || FRAMEWORK_DIRS.includes(top);
 }
 
+/** Plan within the two .agents roots; callers choose the paths above them. */
 export function planUpdate(
   templateAgentsDir: string,
   targetAgentsDir: string,
   overwriteProject = false,
 ): UpdatePlan {
-  preflightPath(targetAgentsDir, "directory");
+  preflightPath(targetAgentsDir, "directory", targetAgentsDir);
   const templateFiles = walkFiles(templateAgentsDir, true);
   const templateSet = new Set(templateFiles);
 
@@ -87,7 +89,7 @@ export function planUpdate(
     const layer: Layer = isFrameworkPath(rel) ? "framework" : "project";
     const targetPath = path.join(targetAgentsDir, ...rel.split("/"));
 
-    preflightPath(targetPath, "file");
+    preflightPath(targetPath, "file", targetAgentsDir);
     if (!existsSync(targetPath)) {
       files.push({ relPath: rel, layer, action: "created" });
       continue;
@@ -106,9 +108,7 @@ export function planUpdate(
   const orphans: string[] = [];
   for (const dir of FRAMEWORK_DIRS) {
     const abs = path.join(targetAgentsDir, dir);
-    preflightPath(abs, "directory");
-    if (!existsSync(abs)) continue;
-    for (const rel of walkFiles(abs)) {
+    for (const rel of walkFiles(abs, false, targetAgentsDir)) {
       const full = `${dir}/${rel}`;
       if (!templateSet.has(full)) orphans.push(full);
     }
@@ -124,14 +124,14 @@ export function applyUpdate(
 ): void {
   // Validate the complete plan again after any interactive confirmation, before
   // the first mkdir/copy/chmod. This is not a lock against concurrent writers.
-  preflightPath(templateAgentsDir, "directory");
-  preflightPath(targetAgentsDir, "directory");
+  preflightPath(templateAgentsDir, "directory", templateAgentsDir);
+  preflightPath(targetAgentsDir, "directory", targetAgentsDir);
   for (const file of plan.files) {
     safeRelativePath(file.relPath);
     const src = path.join(templateAgentsDir, file.relPath);
-    preflightPath(src, "file");
+    preflightPath(src, "file", templateAgentsDir);
     readFileSync(src); // Missing/unreadable sources must fail before mutations.
-    preflightPath(path.join(targetAgentsDir, file.relPath), "file");
+    preflightPath(path.join(targetAgentsDir, file.relPath), "file", targetAgentsDir);
   }
   for (const file of plan.files) {
     if (file.action === "unchanged") continue;

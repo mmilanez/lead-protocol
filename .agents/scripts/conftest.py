@@ -14,6 +14,15 @@ SCHEMAS_DIR = SCRIPTS_DIR.parent / "schemas"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 
+@pytest.fixture(scope="session")
+def source_root() -> Path:
+    """Only the framework's marked source checkout owns the release inputs."""
+    root = SCRIPTS_DIR.resolve().parents[1]
+    if not (root / ".lead-protocol-source").is_file():
+        pytest.skip("requires the Lead Protocol source checkout (.lead-protocol-source)")
+    return root
+
+
 @pytest.fixture
 def schemas_dir() -> Path:
     return SCHEMAS_DIR

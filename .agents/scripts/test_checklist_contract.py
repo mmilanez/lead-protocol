@@ -46,8 +46,8 @@ def _validator_keys() -> list[str]:
     raise AssertionError("validate_state.py checklist_keys assignment was not found")
 
 
-def _typescript_parser_keys() -> list[str]:
-    source = (TEMPLATE_ROOT / "cli/src/lib/handoff-parser.ts").read_text(encoding="utf-8")
+def _typescript_parser_keys(source_root: Path) -> list[str]:
+    source = (source_root / "cli/src/lib/handoff-parser.ts").read_text(encoding="utf-8")
     match = re.search(r"const CHECKLIST_KEYS = \[(.*?)\] as const", source, re.DOTALL)
     assert match, "CLI parser CHECKLIST_KEYS was not found"
     return re.findall(r'"([a-z_]+)"', match.group(1))
@@ -58,7 +58,7 @@ def _checklist_lines(text: str, start_marker: str) -> list[str]:
     return re.findall(r"^- \[[ xX]\] (.+)$", body, re.MULTILINE)
 
 
-def test_eight_item_contract_matches_prose_schema_validator_parser_and_lifecycle() -> None:
+def test_eight_item_contract_matches_framework_prose_schema_and_validator() -> None:
     schema = json.loads(
         (TEMPLATE_ROOT / ".agents/schemas/handoff.schema.json").read_text(encoding="utf-8")
     )
@@ -66,7 +66,6 @@ def test_eight_item_contract_matches_prose_schema_validator_parser_and_lifecycle
     assert checklist_schema["required"] == EXPECTED_KEYS
     assert list(checklist_schema["properties"]) == EXPECTED_KEYS
     assert _validator_keys() == EXPECTED_KEYS
-    assert _typescript_parser_keys() == EXPECTED_KEYS
 
     protocol = (TEMPLATE_ROOT / ".agents/PROTOCOL_RULES.md").read_text(encoding="utf-8")
     protocol_lines = _checklist_lines(protocol, "**Session close checklist (self-verified):**")
@@ -74,7 +73,14 @@ def test_eight_item_contract_matches_prose_schema_validator_parser_and_lifecycle
     for line, markers in zip(protocol_lines, CHECKLIST_MARKERS, strict=True):
         assert any(marker.lower() in line.lower() for marker in markers)
 
-    lifecycle = (TEMPLATE_ROOT / "cli/src/lib/session-lifecycle.ts").read_text(encoding="utf-8")
+    module = (TEMPLATE_ROOT / ".agents/modules/git-substrate.md").read_text(encoding="utf-8")
+    assert "derived workflow evidence, not a ninth persisted checkbox" in module
+
+
+def test_eight_item_contract_matches_cli_and_release_docs(source_root: Path) -> None:
+    assert _typescript_parser_keys(source_root) == EXPECTED_KEYS
+
+    lifecycle = (source_root / "cli/src/lib/session-lifecycle.ts").read_text(encoding="utf-8")
     fresh_handoff = re.search(
         r"function freshHandoff\(.*?return `(.*?)`;\s*\n}", lifecycle, re.DOTALL
     )
@@ -84,9 +90,7 @@ def test_eight_item_contract_matches_prose_schema_validator_parser_and_lifecycle
     for line, markers in zip(lifecycle_lines, CHECKLIST_MARKERS, strict=True):
         assert any(marker.lower() in line.lower() for marker in markers)
 
-    module = (TEMPLATE_ROOT / ".agents/modules/git-substrate.md").read_text(encoding="utf-8")
-    assert "derived workflow evidence, not a ninth persisted checkbox" in module
-    readme = (TEMPLATE_ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (source_root / "README.md").read_text(encoding="utf-8")
     assert "Adds one checklist item to the handoff schema" not in readme
 
 

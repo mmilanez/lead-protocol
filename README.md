@@ -4,7 +4,7 @@
 
 When one AI coding session ends, it records what it did, what remains, and why it made the calls it made. The next session — in the same tool or a different one, minutes or days later — can read that state and continue from there.
 
-> Current version: **2.5.0**
+> Current version: **2.6.0**
 
 This version identifies the stable release represented by this source. For an
 installation, use a published release and confirm its package is available;
@@ -121,26 +121,26 @@ enforces agent instructions.
 
 ```bash
 cd your-project
-npx --yes @leadsolutions/lead-protocol@2.5.0 init
+npx --yes @leadsolutions/lead-protocol@2.6.0 init
 
 # Set your project's identity
 $EDITOR .agents/PROJECT_RULES.md
 
 # Verify the scaffold state
-npx --yes @leadsolutions/lead-protocol@2.5.0 validate
+npx --yes @leadsolutions/lead-protocol@2.6.0 validate
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
 Set-Location your-project
-npx --yes @leadsolutions/lead-protocol@2.5.0 init
+npx --yes @leadsolutions/lead-protocol@2.6.0 init
 
 # Set your project's identity
 code .agents/PROJECT_RULES.md
 
 # Verify the scaffold state
-npx --yes @leadsolutions/lead-protocol@2.5.0 validate
+npx --yes @leadsolutions/lead-protocol@2.6.0 validate
 ```
 
 The CLI installs sanitized project seeds and creates a missing knowledge map
@@ -268,14 +268,14 @@ and `protocolVersion` remains a deprecated compatibility alias of `kernelVersion
 The optional CLI turns the boot and close contract into three commands:
 
 ```bash
-npx @leadsolutions/lead-protocol@2.5.0 session open \
+npx @leadsolutions/lead-protocol@2.6.0 session open \
   --actor judge --agent codex --topic "Try the lifecycle" --json
 
 echo "A self-contained checkpoint body" | \
-  npx @leadsolutions/lead-protocol@2.5.0 checkpoint \
+  npx @leadsolutions/lead-protocol@2.6.0 checkpoint \
     --actor judge --agent codex --title first-checkpoint --json
 
-npx @leadsolutions/lead-protocol@2.5.0 session close \
+npx @leadsolutions/lead-protocol@2.6.0 session close \
   --actor judge --agent codex \
   --journal not-significant --status stable \
   --last-action "Verified the lifecycle." --pending-step None \
@@ -283,7 +283,7 @@ npx @leadsolutions/lead-protocol@2.5.0 session close \
 
 # Start a clean second session. The JSON receipt includes the terminal handoff
 # from the first session under `previousHandoff`, proving immediate resume.
-npx @leadsolutions/lead-protocol@2.5.0 session open \
+npx @leadsolutions/lead-protocol@2.6.0 session open \
   --actor judge --agent codex --topic "Resume from prior handoff" --json
 ```
 
@@ -291,6 +291,15 @@ npx @leadsolutions/lead-protocol@2.5.0 session open \
 receipt containing the canonical file order and SHA-256 hashes. `checkpoint`
 creates a UTC-named shared snapshot without overwriting peer state. `session
 close` validates the close contract and removes only the current row.
+
+The CLI writes the handoff `Timestamp` as ISO 8601 UTC
+(`YYYY-MM-DDTHH:MM:SSZ`), whatever the host time zone. Both validators also
+accept the explicit `YYYY-MM-DD HH:MM UTC` form and the legacy
+`YYYY-MM-DD HH:MM` form, and reject values that are not a real date and time.
+The legacy form does not state a time zone. The kernel's takeover rule does
+not assume UTC for it, and it requires an independent signal when the
+assumed time zone would change the takeover decision (`PROTOCOL_RULES.md
+§P3`).
 
 Supported platforms: Windows, macOS, and Linux with Node.js 18 or newer. See
 [`cli/README.md`](cli/README.md) for all flags and judge testing instructions.
@@ -336,13 +345,26 @@ Use the CLI's framework update command to retain project rules, decisions, sessi
 history and actor-local state:
 
 ```bash
-npx --yes @leadsolutions/lead-protocol@2.5.0 update --dry-run
-npx --yes @leadsolutions/lead-protocol@2.5.0 update --yes
+npx --yes @leadsolutions/lead-protocol@2.6.0 update --dry-run
+npx --yes @leadsolutions/lead-protocol@2.6.0 update --yes
 ```
 
 `init` is for new installations. It refuses any existing `.agents` entry unless
 `--force` explicitly requests a reset of bundled project seeds. See the
 [CLI update guide](cli/README.md#update) for file preservation and filesystem limits.
+
+**Upgrading to 2.6.0: run `update` first.** In a project installed by CLI
+2.5.0 or earlier, run `update` with the 2.6.0 CLI before you use its
+`session open` or `session close`. The 2.6.0 CLI writes handoff timestamps in
+ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`); until `update` replaces the project's
+handoff schema and `validate_state.py`, those older files reject that form, so
+`lead-protocol validate` and `validate_state.py` exit 1 after a close. The
+first `update` also moves a `<lead-protocol>` block found below other content
+to the top of `CLAUDE.md` and `AGENTS.md` once, and `init` / `update` warn when either file
+holds a Laravel Boost block (see [How tags work](cli/README.md#how-lead-protocol-tags-work)).
+Scripts that call `checkpoint` or `session close` should treat exit code 2 as
+an evidence content refusal (see [evidence exit codes](cli/README.md#execution-evidence-on-checkpoints-and-closeouts)).
+The [CHANGELOG](CHANGELOG.md) lists every compatibility note for this release.
 
 ## Installing a specific version
 
@@ -477,6 +499,7 @@ Patch bumps (Z) never break anything. Minor bumps (Y) may introduce new features
 
 | Version | Highlights |
 |---|---|
+| **2.6.0** | Consumer-portable framework tests, explicit-UTC and ISO 8601 handoff timestamps with an elapsed-time takeover rule, exit code 2 for evidence content refusals, the `<lead-protocol>` block kept at the top of `CLAUDE.md` / `AGENTS.md`, an advisory Laravel Boost warning, and a cross-platform package smoke. Kernel 2.3.0; git-substrate 1.4.1. Run `update` before the new session commands. |
 | **2.5.0** | Optional Git-aware detection of uncommitted default-branch shared logs, explicit skip/error outcomes, and v2.x adoption guidance. Kernel remains 2.2.0; existing schemas and portable validation are unchanged. |
 | **2.4.0** | Project knowledge map, create-only INDEX installation, Unicode-safe history lookup, pristine project seeds, and instruction-only first-run setup (`§P10`). Kernel 2.2.0; CORE 1.7.0; meta-repo 1.2.0; PROJECT_RULES 2.1.0. |
 | **2.3.0** | Optional execution evidence, primary product status, concurrent worktree guidance, and bounded append-only integrity/union handling. Kernel 2.1.1; git-substrate 1.4.0. |

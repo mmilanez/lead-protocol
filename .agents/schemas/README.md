@@ -31,7 +31,7 @@ Represents the handoff as a JSON object with:
 
 Key constraints:
 
-- `timestamp` regex requires `HH:MM` — date-only values fail validation. Takeover rules need minute-level precision to compute elapsed time.
+- `timestamp` requires minute-level precision at least — date-only values fail validation. Takeover rules need minute-level precision to compute elapsed time. Three forms are accepted: legacy `YYYY-MM-DD HH:MM` (timezone not stated — see `PROTOCOL_RULES.md §P3` on why this is treated as ambiguous, not silently assumed UTC), the explicit `YYYY-MM-DD HH:MM UTC` form, and canonical ISO 8601 UTC `YYYY-MM-DDTHH:MM:SSZ` (optionally with fractional seconds) — the form the Lead Protocol CLI writes since version 2.6.0. The schema's `pattern` only checks shape; the `format: lead-protocol-timestamp` keyword is the authoritative check and additionally requires a real calendar date and clock time (rejecting e.g. `2026-99-99 99:99` or a non-leap-year February 29), ASCII digits only, and the whole value with nothing before or after it (no trailing newline) — identically in both validators. A validator built against this schema with a generic JSON Schema tool — without registering that custom format — only gets the coarse shape check; the CLI (`cli/src/lib/validator.ts`) and `validate_state.py` both register it, so `lead-protocol validate` and the Python script enforce calendar correctness.
 - `status` is an enum of three values (`STABLE`, `BLOCKED`, `IN_PROGRESS`). Any other string fails.
 - `additionalProperties: false` at every level — the handoff schema is immutable per `§P3`; no agent may add new sections or fields.
 
@@ -97,3 +97,13 @@ The CLI validates `--evidence` on checkpoint/close and canonical embedded checkp
 `cli/src/lib/execution-evidence.ts` exposes object validation and canonical checkpoint/receipt evidence parsers.
 Legacy `validate_state.py` and CLI `validate` do not consume evidence; their handoff/decisions scope is unchanged.
 The Python schema-conformance tests exercise Draft202012Validator directly, without historical parser changes.
+
+Read checkpoint evidence only through `parseEvidenceMarkdown` in that file, never with a plain regular expression
+or text search for the heading. The parser is fence-aware: it recognizes the reserved `## Execution Evidence`
+heading only outside fenced code blocks, so a checkpoint can legitimately contain the literal heading twice, once
+inside a fence that quotes or documents an example and once as the real section. A regex that takes the first
+match returns the quoted example as if it were real evidence; one that counts matches refuses a valid checkpoint
+as a duplicate. A heading that follows an unclosed fence is likewise fenced text, which is why the CLI refuses
+`checkpoint --evidence` on such a body (see the `lead-protocol` CLI README). The parser is internal to the CLI
+source and is not a published, versioned programmatic API. A tool outside the CLI that must read checkpoint
+evidence has to apply the same fence rules, not a regex.

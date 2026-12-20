@@ -39,7 +39,7 @@ test('current release retains the setup contract introduced in 2.4.0', () => {
   const version = JSON.parse(read(root, 'cli/package.json')).version;
   const manifest = JSON.parse(read(root, '.agents/manifest.json'));
   assert.equal(manifest.product_version, version);
-  assert.equal(manifest.kernel_version, '2.2.0');
+  assert.equal(manifest.kernel_version, '2.3.0');
   assert.ok(read(root, 'README.md').includes(`Current version: **${version}**`));
   assert.match(read(root, 'README.md'), /\| \*\*2\.4\.0\*\* \|.*§P10/);
 });

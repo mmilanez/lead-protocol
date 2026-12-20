@@ -49,11 +49,12 @@ import argparse
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 try:
-    from jsonschema import Draft202012Validator
+    from jsonschema import Draft202012Validator, FormatChecker
 except ImportError:
     print(
         "error: jsonschema is not installed. Install with:\n"
@@ -64,6 +65,101 @@ except ImportError:
 
 
 PRISTINE_MARKERS = ("YYYY-MM-DD", "[Your Agent Signature]")
+
+# Three accepted handoff timestamp shapes (issue #62):
+#   - legacy minute precision, no timezone (pre-existing, ambiguous timezone —
+#     a value written by this CLI before the fix was always UTC, but a
+#     manually edited one has no proven timezone; see PROTOCOL_RULES.md §P3)
+#   - legacy minute precision, explicit UTC suffix
+#   - canonical ISO 8601 UTC, with optional fractional seconds — written by
+#     the CLI since this fix
+# Each pattern only confirms shape; is_valid_handoff_timestamp() below also
+# requires the captured fields to form a real calendar date and clock time
+# (reproducing a real `datetime` is the only reliable way to reject things
+# like 2026-02-30 or 2026-99-99 without hand-rolling calendar arithmetic).
+# re.ASCII + fullmatch() keep parity with the TypeScript validator: JS `\d`
+# is ASCII-only and its unflagged `$` never matches before a trailing
+# newline, whereas Python's default `\d` accepts any Unicode decimal digit
+# and `re.match(...$)` tolerates one trailing '\n'.
+_LEGACY_TIMESTAMP_RE = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}) (?P<hour>\d{2}):(?P<minute>\d{2})",
+    re.ASCII,
+)
+_LEGACY_UTC_TIMESTAMP_RE = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}) (?P<hour>\d{2}):(?P<minute>\d{2}) UTC",
+    re.ASCII,
+)
+_ISO_UTC_TIMESTAMP_RE = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})T(?P<hour>\d{2}):(?P<minute>\d{2}):(?P<second>\d{2})"
+    r"(?:\.\d{1,6})?Z",
+    re.ASCII,
+)
+_HANDOFF_TIMESTAMP_PATTERNS = (
+    _LEGACY_TIMESTAMP_RE,
+    _LEGACY_UTC_TIMESTAMP_RE,
+    _ISO_UTC_TIMESTAMP_RE,
+)
+
+
+def is_valid_handoff_timestamp(value: object) -> bool:
+    """True when `value` is a handoff Timestamp field Lead Protocol accepts.
+
+    Validates both shape (one of the three documented forms) and calendar
+    correctness (real month/day combination, including leap years; hour,
+    minute and second within range). A string that merely looks like a
+    timestamp — e.g. '2026-99-99 99:99', which matches the old digits-only
+    regex — is rejected.
+    """
+    if not isinstance(value, str):
+        return False
+    for pattern in _HANDOFF_TIMESTAMP_PATTERNS:
+        match = pattern.fullmatch(value)
+        if not match:
+            continue
+        fields = match.groupdict()
+        year, month, day = int(fields["year"]), int(fields["month"]), int(fields["day"])
+        hour, minute = int(fields["hour"]), int(fields["minute"])
+        second = int(fields["second"]) if fields.get("second") is not None else 0
+        if not (1 <= year <= 9999):
+            return False
+        if not (1 <= month <= 12):
+            return False
+        if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+            return False
+        try:
+            datetime(year, month, day, hour, minute, second)
+        except ValueError:
+            return False
+        return True
+    return False
+
+
+# Shown with every rejected timestamp; keep identical to HANDOFF_TIMESTAMP_HINT
+# in cli/src/lib/validator.ts.
+HANDOFF_TIMESTAMP_HINT = (
+    "expected canonical ISO 8601 UTC 'YYYY-MM-DDTHH:MM:SSZ' (fractional "
+    "seconds optional), 'YYYY-MM-DD HH:MM UTC', or legacy 'YYYY-MM-DD HH:MM', "
+    "with a real calendar date and clock time"
+)
+
+_HANDOFF_TIMESTAMP_FORMAT_CHECKER = FormatChecker()
+
+
+@_HANDOFF_TIMESTAMP_FORMAT_CHECKER.checks("lead-protocol-timestamp", raises=ValueError)
+def _check_lead_protocol_timestamp_format(value: Any) -> bool:
+    if not isinstance(value, str):
+        return True  # "type": "string" in the schema reports the real error
+    if not is_valid_handoff_timestamp(value):
+        raise ValueError(f"{value!r} is not a valid Lead Protocol timestamp ({HANDOFF_TIMESTAMP_HINT})")
+    return True
+
+
+def _schema_error_message(error: Any) -> str:
+    # jsonschema reports a failed custom format as "'x' is not a '<format>'";
+    # surface the checker's own explanation (it names the accepted forms).
+    if error.validator == "format" and error.cause is not None:
+        return str(error.cause)
+    return error.message
 
 # Git writes conflict markers as exactly seven marker characters at the
 # start of a line: `<<<<<<< <label>`, `=======`, `>>>>>>> <label>`, and
@@ -338,10 +434,10 @@ def validate_handoff(schema: dict[str, Any], path: Path) -> list[str]:
         data = parse_handoff_md(text)
     except ValueError as e:
         return [f"{path}: parse error — {e}"]
-    validator = Draft202012Validator(schema)
+    validator = Draft202012Validator(schema, format_checker=_HANDOFF_TIMESTAMP_FORMAT_CHECKER)
     errors = sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
     return [
-        f"{path}: {'/'.join(str(p) for p in e.absolute_path) or '<root>'} — {e.message}"
+        f"{path}: {'/'.join(str(p) for p in e.absolute_path) or '<root>'} — {_schema_error_message(e)}"
         for e in errors
     ]
 

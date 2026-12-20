@@ -45,7 +45,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install pytest and jsonschema
-        run: pip install pytest jsonschema
+        run: python -m pip install -r .agents/scripts/requirements-test.txt
 
       - name: Run validator unit tests
-        run: pytest .agents/scripts/ -v
+        run: |
+          test -f .lead-protocol-source
+          python -m pytest .agents/scripts/ -v

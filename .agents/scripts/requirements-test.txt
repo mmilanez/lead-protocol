@@ -1,0 +1,3 @@
+# Python test dependencies; not required by the Lead Protocol CLI.
+pytest==9.2.0
+jsonschema==4.26.0

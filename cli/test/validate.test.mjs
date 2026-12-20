@@ -135,6 +135,73 @@ ${checklist}`.replaceAll("\n", newline);
   }
 }
 
+// Issue #62: handoff timestamps rejected explicit UTC/ISO forms and
+// accepted shape-only garbage like "2026-99-99 99:99".
+for (const timestamp of [
+  "2026-10-31 00:16",
+  "2026-10-31 00:16 UTC",
+  "2026-10-31T00:16:00Z",
+  "2026-10-31T00:16:00.000Z",
+]) {
+  test(`validate accepts handoff timestamp form: ${timestamp}`, () => {
+    const root = fixture(`# handoff.md — Current operational state
+> Version: 2.0 | Updated: 2026-10-31
+
+**Last Agent:** [Mike / Codex]
+**Timestamp:** ${timestamp}
+**Status:** STABLE
+**Last Action:** Documented an accepted timestamp form.
+**Pending Step:** None
+**Blockers/Context:** None
+**Open Threads:** None
+${checklist}`);
+
+    try {
+      const result = validateResult(root);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /1 passed/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const timestamp of [
+  "2026-99-99 99:99",
+  "2026-02-29 12:00",
+  "2026-10-31T00:16:00",
+  "2026-10-31T00:16:00+00:00",
+  "2026-10-31",
+  // Python/TypeScript parity: validate_state.py must reject these too.
+  "\u0662\u0660\u0662\u0666-10-31 00:16",
+  "2026-1\u0660-31 00:16",
+]) {
+  test(`validate rejects impossible or unsupported handoff timestamp: ${timestamp}`, () => {
+    const root = fixture(`# handoff.md — Current operational state
+> Version: 2.0 | Updated: 2026-10-31
+
+**Last Agent:** [Mike / Codex]
+**Timestamp:** ${timestamp}
+**Status:** STABLE
+**Last Action:** Documented a rejected timestamp form.
+**Pending Step:** None
+**Blockers/Context:** None
+**Open Threads:** None
+${checklist}`);
+
+    try {
+      const result = validateResult(root);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /timestamp/);
+      // The rejection names every accepted form, so a user knows how to fix it.
+      assert.match(result.stdout, /YYYY-MM-DDTHH:MM:SSZ/);
+      assert.match(result.stdout, /YYYY-MM-DD HH:MM UTC/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
 test("validate reports malformed populated handoff even when fenced content contains a pristine identity example", () => {
   const root = fixture(`# handoff.md — Current operational state
 > Version: 2.0 | Updated: 2026-09-10
