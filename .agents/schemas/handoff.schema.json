@@ -35,8 +35,9 @@
     },
     "timestamp": {
       "type": "string",
-      "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$",
-      "description": "Session close timestamp in 'YYYY-MM-DD HH:MM' format. HH:MM is mandatory (not just the date) so takeover rules can compute elapsed minutes."
+      "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}( UTC)?$|^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$",
+      "format": "lead-protocol-timestamp",
+      "description": "Session close timestamp. Canonical form, written by the Lead Protocol CLI since version 2.6.0, is ISO 8601 UTC — e.g. '2026-10-31T00:16:00.000Z' (fractional seconds optional). Also accepted for backward compatibility: the legacy 'YYYY-MM-DD HH:MM' form (timezone not stated — see PROTOCOL_RULES.md §P3 on why this is ambiguous, not assumed UTC) and the explicit 'YYYY-MM-DD HH:MM UTC' form. The 'pattern' is a coarse shape pre-filter; 'format: lead-protocol-timestamp' is the authoritative check and additionally rejects shapes that do not correspond to a real calendar date and clock time (e.g. '2026-99-99 99:99' or a non-leap-year February 29) — a validator that does not register this custom format must not treat the pattern match alone as proof of validity."
     },
     "status": {
       "type": "string",

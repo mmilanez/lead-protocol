@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, realpathSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { closeSession, createCheckpoint, LifecycleError, openSession, parseActiveSessions } from "../dist/lib/session-lifecycle.js";
+import { findSchemasDir, validateHandoff } from "../dist/lib/validator.js";
 
 function fixture(newline = "\n", peer = true) {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "lp-lifecycle-")));
@@ -65,6 +67,181 @@ test("open -> checkpoint -> close preserves peer state and emits verifiable rece
     assert.equal((handoff.match(/^- \[x\]/gm) ?? []).length, 8);
   });
 });
+
+test("open/close write the canonical ISO 8601 UTC timestamp and the handoff stays schema-valid", { concurrency: false }, async () => {
+  await inFixture({}, (root) => {
+    const openedAt = new Date("2026-07-18T08:00:00.000Z");
+    openSession({ actor: "marco", agent: "codex", signature: "[Codex / GPT-5]", topic: "Build Week", now: openedAt });
+    const handoffPath = path.join(root, ".agents", "local", "marco", "codex", "handoff.md");
+    const schemasDir = findSchemasDir(path.join(root, ".agents"));
+    const afterOpen = readFileSync(handoffPath, "utf8");
+    const openTimestamp = afterOpen.match(/^\*\*Timestamp:\*\* (.+)$/m)[1];
+    // Issue #62: the canonical writer output is the exact Date.toISOString()
+    // representation, not the old space-separated minute-precision form.
+    assert.equal(openTimestamp, openedAt.toISOString());
+    assert.match(openTimestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    assert.deepEqual(validateHandoff(handoffPath, schemasDir), { file: handoffPath, type: "handoff", errors: [] });
+
+    const closedAt = new Date("2026-07-18T08:02:00.000Z");
+    closeSession({ actor: "marco", agent: "codex", journal: "not-significant", status: "STABLE", lastAction: "Verified canonical timestamp.", pendingStep: "None", confirmChecklist: true, now: closedAt });
+    const afterClose = readFileSync(handoffPath, "utf8");
+    const closeTimestamp = afterClose.match(/^\*\*Timestamp:\*\* (.+)$/m)[1];
+    assert.equal(closeTimestamp, closedAt.toISOString());
+    assert.deepEqual(validateHandoff(handoffPath, schemasDir), { file: handoffPath, type: "handoff", errors: [] });
+  });
+});
+
+// Issue #62 "Required tests": the lifecycle writes UTC independently of the
+// host timezone, stays consistent across a UTC year rollover, and reopening
+// over a historical handoff keeps that handoff's timestamp verbatim.
+const ROLLOVER_OPEN = "2026-12-31T23:59:30.000Z";
+const ROLLOVER_CHECKPOINT = "2027-01-01T00:00:00.000Z";
+const ROLLOVER_CLOSE = "2027-01-01T00:00:30.000Z";
+
+// Runs open -> checkpoint -> close at the rollover instants in the current
+// working directory and returns every timestamp-derived value it observes.
+const ROLLOVER_SCENARIO = `async function rolloverScenario(lifecycle, fs, path, root, instants) {
+  const handoffPath = path.join(root, ".agents", "local", "marco", "codex", "handoff.md");
+  const registryPath = path.join(root, ".agents", "sessions", "active_sessions.md");
+  const field = (text, re) => text.match(re)?.[1] ?? null;
+  const opened = lifecycle.openSession({ actor: "marco", agent: "codex", signature: "[Codex / GPT-5]", topic: "Rollover", now: new Date(instants.open) });
+  const afterOpen = fs.readFileSync(handoffPath, "utf8");
+  const openRow = lifecycle.parseActiveSessions(fs.readFileSync(registryPath, "utf8")).find((r) => r.sessionId === opened.sessionId);
+  const checkpoint = lifecycle.createCheckpoint({ actor: "marco", agent: "codex", title: "rollover", body: "Evidence body", now: new Date(instants.checkpoint) });
+  const checkpointRow = lifecycle.parseActiveSessions(fs.readFileSync(registryPath, "utf8")).find((r) => r.sessionId === opened.sessionId);
+  const checkpointText = fs.readFileSync(checkpoint.checkpoint, "utf8");
+  const closed = lifecycle.closeSession({ actor: "marco", agent: "codex", journal: "not-significant", status: "STABLE", lastAction: "Crossed the year.", pendingStep: "None", confirmChecklist: true, now: new Date(instants.close) });
+  const afterClose = fs.readFileSync(handoffPath, "utf8");
+  const closeReceipt = JSON.parse(fs.readFileSync(path.join(root, ".agents", "local", "marco", "codex", "receipts", opened.sessionId + "-close.json"), "utf8"));
+  const registryAfterClose = lifecycle.parseActiveSessions(fs.readFileSync(registryPath, "utf8"));
+  return {
+    sessionId: opened.sessionId,
+    openReceiptTimestamp: opened.timestamp,
+    openTimestamp: field(afterOpen, /^\\*\\*Timestamp:\\*\\* (.+)$/m),
+    openUpdated: field(afterOpen, /^> Version: \\S+ \\| Updated: (\\S+)$/m),
+    openRowStarted: openRow?.started ?? null,
+    checkpointName: path.basename(checkpoint.checkpoint),
+    checkpointResultTimestamp: checkpoint.timestamp,
+    checkpointHeader: field(checkpointText, /^> Timestamp: (.+)$/m),
+    checkpointRow: checkpointRow?.checkpoint ?? null,
+    closeSessionId: closed.sessionId,
+    closeTimestamp: field(afterClose, /^\\*\\*Timestamp:\\*\\* (.+)$/m),
+    closeUpdated: field(afterClose, /^> Version: \\S+ \\| Updated: (\\S+)$/m),
+    closeReceiptTimestamp: closeReceipt.timestamp,
+    closeReceiptSessionId: closeReceipt.sessionId,
+    rowRemoved: !registryAfterClose.some((r) => r.sessionId === opened.sessionId),
+  };
+}`;
+const rolloverScenario = new Function(`return (${ROLLOVER_SCENARIO})`)();
+const ROLLOVER_EXPECTED = {
+  sessionId: "2026-12-31-2359-codex",
+  openReceiptTimestamp: ROLLOVER_OPEN,
+  openTimestamp: ROLLOVER_OPEN,
+  openUpdated: "2026-12-31",
+  openRowStarted: ROLLOVER_OPEN,
+  checkpointName: "20270101T000000Z_codex_rollover.md",
+  checkpointResultTimestamp: ROLLOVER_CHECKPOINT,
+  checkpointHeader: ROLLOVER_CHECKPOINT,
+  checkpointRow: "20270101T000000Z_codex_rollover.md",
+  closeSessionId: "2026-12-31-2359-codex",
+  closeTimestamp: ROLLOVER_CLOSE,
+  closeUpdated: "2027-01-01",
+  closeReceiptTimestamp: ROLLOVER_CLOSE,
+  closeReceiptSessionId: "2026-12-31-2359-codex",
+  rowRemoved: true,
+};
+const ROLLOVER_INSTANTS = { open: ROLLOVER_OPEN, checkpoint: ROLLOVER_CHECKPOINT, close: ROLLOVER_CLOSE };
+
+test("UTC year rollover keeps timestamp, header date, registry row and receipts consistent", { concurrency: false }, async () => {
+  const lifecycle = await import("../dist/lib/session-lifecycle.js");
+  const fs = await import("node:fs");
+  await inFixture({}, async (root) => {
+    const observed = await rolloverScenario(lifecycle, fs, path, root, ROLLOVER_INSTANTS);
+    assert.deepEqual(observed, ROLLOVER_EXPECTED);
+    const handoffPath = path.join(root, ".agents", "local", "marco", "codex", "handoff.md");
+    assert.deepEqual(validateHandoff(handoffPath, findSchemasDir(path.join(root, ".agents"))).errors, []);
+  });
+});
+
+test("lifecycle output is identical under UTC and non-UTC host timezones", { concurrency: false }, () => {
+  const lifecycleUrl = new URL("../dist/lib/session-lifecycle.js", import.meta.url).href;
+  const probe = `
+    import fs from "node:fs";
+    import path from "node:path";
+    const lifecycle = await import(${JSON.stringify(lifecycleUrl)});
+    const rolloverScenario = ${ROLLOVER_SCENARIO};
+    const root = process.argv[1];
+    process.chdir(root);
+    const observed = await rolloverScenario(lifecycle, fs, path, root, ${JSON.stringify(ROLLOVER_INSTANTS)});
+    process.stdout.write(JSON.stringify({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone, offset: new Date(${JSON.stringify(ROLLOVER_OPEN)}).getTimezoneOffset(), observed }));
+  `;
+  const results = {};
+  for (const tz of ["UTC", "Pacific/Kiritimati", "America/New_York", "Asia/Kolkata"]) {
+    const root = fixture();
+    try {
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", probe, root], { env: { ...process.env, TZ: tz }, encoding: "utf8" });
+      assert.equal(run.status, 0, run.stderr);
+      results[tz] = JSON.parse(run.stdout);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  // Guard against a silently ignored TZ: the probes really ran with distinct
+  // host offsets, including one on a different local calendar day.
+  assert.deepEqual(Object.values(results).map((r) => r.offset), [0, -840, 300, -330]);
+  for (const [tz, result] of Object.entries(results)) {
+    assert.deepEqual(result.observed, ROLLOVER_EXPECTED, `host TZ ${tz}`);
+  }
+});
+
+for (const [form, historical] of [["legacy minute precision", "2026-10-31 00:16"], ["explicit UTC suffix", "2026-10-31 00:16 UTC"]]) {
+  test(`open -> checkpoint -> close -> reopen over a ${form} handoff keeps the historical timestamp verbatim`, { concurrency: false }, async () => {
+    await inFixture({}, (root) => {
+      const pairDir = path.join(root, ".agents", "local", "marco", "codex");
+      const handoffPath = path.join(pairDir, "handoff.md");
+      const schemasDir = findSchemasDir(path.join(root, ".agents"));
+      mkdirSync(pairDir, { recursive: true });
+      writeFileSync(handoffPath, `# handoff.md — Current operational state
+> Version: 2.0 | Updated: 2026-10-31
+
+**Last Agent:** [Codex / GPT-5]
+**Timestamp:** ${historical}
+**Status:** STABLE
+**Last Action:** Closed before the issue #62 fix.
+**Pending Step:** None
+**Blockers/Context:** None
+**Open Threads:** None
+
+**Session close checklist:**
+- [x] activity.log contains an entry for this session
+- [x] decisions.jsonl appended (if any decision was made)
+- [x] local pair lessons appended (if a personal lesson emerged)
+- [x] project LESSONS.md appended (if a project-level lesson emerged)
+- [x] JOURNAL significance answered explicitly
+- [x] commit convention followed (if commits were made)
+- [x] version bumps applied (if rules changed)
+- [x] active session row removed on close
+`);
+      assert.deepEqual(validateHandoff(handoffPath, schemasDir).errors, []);
+
+      const opened = openSession({ actor: "marco", agent: "codex", topic: "Reopen", now: new Date("2026-11-02T10:00:00.000Z") });
+      assert.equal(opened.previousHandoff.timestamp, historical);
+      const openReceipt = JSON.parse(readFileSync(path.join(pairDir, "receipts", `${opened.sessionId}-open.json`), "utf8"));
+      assert.equal(openReceipt.previousHandoff.timestamp, historical);
+      assert.match(readFileSync(handoffPath, "utf8"), /^\*\*Timestamp:\*\* 2026-11-02T10:00:00\.000Z$/m);
+
+      createCheckpoint({ actor: "marco", agent: "codex", title: "reopen", body: "Evidence body", now: new Date("2026-11-02T10:01:00.000Z") });
+      closeSession({ actor: "marco", agent: "codex", journal: "not-significant", status: "STABLE", lastAction: "Closed after reopen.", pendingStep: "None", confirmChecklist: true, now: new Date("2026-11-02T10:02:00.000Z") });
+      assert.match(readFileSync(handoffPath, "utf8"), /^\*\*Timestamp:\*\* 2026-11-02T10:02:00\.000Z$/m);
+      assert.deepEqual(validateHandoff(handoffPath, schemasDir).errors, []);
+
+      const reopened = openSession({ actor: "marco", agent: "codex", topic: "Reopen again", now: new Date("2026-11-03T09:00:00.000Z") });
+      assert.equal(reopened.previousHandoff.timestamp, "2026-11-02T10:02:00.000Z");
+      assert.notEqual(reopened.sessionId, opened.sessionId);
+      assert.deepEqual(validateHandoff(handoffPath, schemasDir).errors, []);
+    });
+  });
+}
 
 test("duplicate same-pair open fails safely without changing registry", { concurrency: false }, async () => {
   await inFixture({}, (root) => {

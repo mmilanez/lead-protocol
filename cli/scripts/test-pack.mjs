@@ -5,12 +5,16 @@
 // exercises the real publish path instead: it builds, packs the exact tarball
 // npm would publish, installs that tarball into a throwaway consumer project
 // (so `files` and the real `dependencies` are exercised), then runs
-// init / validate / status against it. Everything is removed at the end.
+// init / validate / status against it. The installed Python suite is also run
+// after clean init and upgrades from published releases. Everything is removed
+// at the end.
 //
 // One command: `npm run test:pack`.
 //
-// Note: installing the tarball downloads `dependencies` from the registry, so
-// this needs network access (just like a real `npm install` / `npx`).
+// Needs npm registry access, Git and a Python interpreter with the
+// dependencies in .agents/scripts/requirements-test.txt (see cli/README.md).
+// The tarball is listed with Node built-ins (scripts/tarball-entries.mjs), not
+// a system tar, so the same script runs on Linux, macOS and Windows runners.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -29,10 +33,205 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { assertSentinelOnlySkips } from "./pytest-skip-summary.mjs";
+import { assertSourceSentinel } from "./source-sentinel.mjs";
+import { listTarballEntries } from "./tarball-entries.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(scriptDir, "..");
 const q = (p) => `"${p}"`;
+const python = process.env.PYTHON || "python";
+// The installed consumer suite skips exactly the tests gated behind the
+// `.lead-protocol-source` sentinel fixture (`conftest.py::source_root`); any
+// other skip reason, or a count that drifts from 19, means the sentinel scope
+// changed and this smoke must be updated deliberately, not silently pass.
+const CONSUMER_SKIP_REASON = "requires the Lead Protocol source checkout (.lead-protocol-source)";
+const CONSUMER_SKIP_TOTAL = 19;
+
+function checkInstalledFramework(cwd, scenario, { checkSourceLeak = true } = {}) {
+  if (checkSourceLeak) {
+    for (const sourcePath of [".lead-protocol-source", "README.md", "CHANGELOG.md", "cli", ".github/workflows"]) {
+      assert.equal(existsSync(path.join(cwd, sourcePath)), false, `${sourcePath} leaked into the consumer`);
+    }
+  }
+  const validateArgs = ["-B", ".agents/scripts/validate_state.py"];
+  console.log(`[test-pack] ${scenario}: ${python} ${validateArgs.join(" ")}`);
+  execFileSync(python, validateArgs, { cwd, stdio: "inherit" });
+
+  const pytestArgs = ["-B", "-m", "pytest", "-q", "-rfs", "-p", "no:cacheprovider", ".agents/scripts"];
+  console.log(`[test-pack] ${scenario}: ${python} ${pytestArgs.join(" ")}`);
+  let pytestOutput;
+  try {
+    pytestOutput = execFileSync(python, pytestArgs, { cwd, encoding: "utf8" });
+  } catch (error) {
+    process.stdout.write(error.stdout ?? "");
+    process.stderr.write(error.stderr ?? "");
+    throw error;
+  }
+  process.stdout.write(pytestOutput);
+  assertSentinelOnlySkips(pytestOutput, { expectedTotal: CONSUMER_SKIP_TOTAL, expectedReason: CONSUMER_SKIP_REASON });
+  console.log(`[test-pack] OK: ${scenario} consumer pytest skipped exactly ${CONSUMER_SKIP_TOTAL} test(s), all for: ${CONSUMER_SKIP_REASON}`);
+}
+
+function checkFrameworkUpgrade({ tmp, bin, version, kernel, candidate }) {
+  // Install the published baseline in a separate prefix: the candidate has the
+  // same npm name (and may still have the same version as the affected release).
+  const prefix = path.join(tmp, `release-${version}`);
+  mkdirSync(prefix);
+  writeFileSync(path.join(prefix, "package.json"), '{"private":true}\n');
+  run(`Installing published CLI ${version}`,
+    `npm install --ignore-scripts --no-save @leadsolutions/lead-protocol@${version}`, { cwd: prefix });
+  const baseline = path.join(prefix, "node_modules/@leadsolutions/lead-protocol/dist/index.js");
+  const cwd = path.join(tmp, `upgrade-${version}`);
+  mkdirSync(cwd);
+  const cli = (entry, ...args) => execFileSync(process.execPath, [entry, ...args], { cwd, encoding: "utf8" });
+  assert.equal(cli(baseline, "--version").trim(), version);
+  console.log(`[test-pack] Published CLI ${version}: init --yes`);
+  console.log(cli(baseline, "init", "--yes"));
+  const protocol = readFileSync(path.join(cwd, ".agents/PROTOCOL_RULES.md"), "utf8");
+  assert.equal(protocol.match(/^> Version: (\d+\.\d+\.\d+) \|/m)?.[1], kernel);
+  if (version === "2.5.0") {
+    assert.ok(existsSync(path.join(cwd, ".agents/scripts/test_knowledge_map_contract.py")),
+      "the affected release must have installed the stale knowledge-map tests");
+  }
+
+  const files = {
+    "INDEX.md": "# Acme navigation\r\n\r\nSee docs/runbook.md.\r\n",
+    ".agents/PROJECT_RULES.md": "# Acme project rules\r\n\r\n## §J1 — Identity\r\n- **Name:** Acme\r\n\r\n"
+      + "## §J5 — Quality\r\n- Run the acceptance tests.\r\n\r\n## §J6 — References\r\n- docs/runbook.md\r\n",
+    ".pre-commit-config.yaml": "repos: []\n",
+    ".agents/local/acme/agent/activity.log": "Acme private session\r\n",
+    ".agents/JOURNAL.md": "# JOURNAL.md — Acme\n\n## 2026-01-01 — Initial entry\n",
+    ".agents/decisions.jsonl": JSON.stringify({
+      timestamp: "2026-01-01T00:00:00Z", agent: "[Acme]", decision: "Create runbook",
+      rationale: "Document the local workflow", files_affected: ["docs/runbook.md"], status: "completed",
+    }) + "\n",
+    ".agents/checkpoints/acme.md": "# Acme historical checkpoint\r\n",
+    ".agents/scripts/acme_extension.py": "# Local helper\r\n",
+  };
+  for (const [relativePath, content] of Object.entries(files)) {
+    const file = path.join(cwd, relativePath);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+
+  console.log(`[test-pack] Upgrade CLI ${version} / kernel ${kernel} to packed candidate: update --yes`);
+  console.log(cli(bin, "update", "--yes"));
+  const manifest = JSON.parse(readFileSync(path.join(cwd, ".agents/manifest.json"), "utf8"));
+  assert.deepEqual(manifest, candidate);
+  for (const [relativePath, content] of Object.entries(files)) {
+    assert.deepEqual(readFileSync(path.join(cwd, relativePath)), Buffer.from(content), `update changed ${relativePath}`);
+  }
+  console.log(`[test-pack] OK: ${Object.keys(files).length} consumer files preserved byte-for-byte (CLI ${version})`);
+  checkInstalledFramework(cwd, `upgrade from CLI ${version} / kernel ${kernel}`);
+  return { baseline };
+}
+
+function checkLookalikeConsumerUpgrade({ tmp, baseline, bin, candidate }) {
+  // Permanent regression for a consumer that legitimately owns files
+  // with the same names/paths as the framework's own source repo (README,
+  // CHANGELOG, a `cli/` folder, a workflow). The candidate must treat these
+  // as ordinary consumer content: preserve them byte-for-byte, never mistake
+  // them for the real source checkout, and still report exactly the
+  // sentinel-only skips.
+  const cwd = path.join(tmp, "lookalike-consumer");
+  mkdirSync(cwd);
+  const cli = (entry, ...args) => execFileSync(process.execPath, [entry, ...args], { cwd, encoding: "utf8" });
+  console.log("[test-pack] Lookalike consumer: init --yes (published CLI 2.0.3)");
+  console.log(cli(baseline, "init", "--yes"));
+
+  const files = {
+    "README.md": "# Acme Widgets\n\nAn ordinary consumer README, not the framework's own.\n",
+    "CHANGELOG.md": "## [1.0.0] - 2026-01-01\n\nInitial release of Acme Widgets.\n",
+    "cli/package.json": JSON.stringify({ name: "acme-widgets-cli", version: "1.0.0" }, null, 2) + "\n",
+    "cli/src/lib/handoff-parser.ts": "export function parseHandoff(_input: string): never {\n  throw new Error(\"not implemented\");\n}\n",
+    ".github/workflows/ci.yml": "name: CI\n\non: [push]\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+  };
+  for (const [relativePath, content] of Object.entries(files)) {
+    const file = path.join(cwd, relativePath);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+
+  console.log("[test-pack] Lookalike consumer: update --yes (published CLI 2.0.3 to packed candidate)");
+  console.log(cli(bin, "update", "--yes"));
+  const manifest = JSON.parse(readFileSync(path.join(cwd, ".agents/manifest.json"), "utf8"));
+  assert.deepEqual(manifest, candidate);
+  for (const [relativePath, content] of Object.entries(files)) {
+    assert.deepEqual(readFileSync(path.join(cwd, relativePath)), Buffer.from(content), `update changed lookalike file ${relativePath}`);
+  }
+  console.log(`[test-pack] OK: ${Object.keys(files).length} lookalike consumer files (README/CHANGELOG/cli/workflow) preserved byte-for-byte`);
+  // These paths legitimately belong to this consumer, so the generic
+  // leaked-source-path check does not apply here; the byte-for-byte
+  // preservation above already proves the real source wasn't written over
+  // them.
+  checkInstalledFramework(cwd, "lookalike consumer upgrade from CLI 2.0.3", { checkSourceLeak: false });
+}
+
+function checkGuidelineRelocation({ tmp, baseline, bin, version, templates }) {
+  // A project whose published CLI appended the <lead-protocol> block below
+  // existing content: user notes plus another tool's large guideline block
+  // (laravel/boost style), larger than Codex's default 32 KiB project-doc
+  // limit. The candidate's update must move the block to the top, keep every
+  // other byte (only the legacy separator and final newline the old appender
+  // wrote are removed), keep a UTF-8 BOM at byte zero, and be idempotent.
+  const limit = 32 * 1024;
+  const cwd = path.join(tmp, `guidelines-${version}`);
+  mkdirSync(cwd);
+  const cli = (entry, ...args) => execFileSync(process.execPath, [entry, ...args], { cwd, encoding: "utf8" });
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  const rules = Array.from({ length: 600 }, (_, i) => `- Rule ${i}: follow the framework conventions for this part of the application.`);
+  const foreign = ["# Acme notes", "", "<laravel-boost-guidelines>", "=== foundation rules ===", "", ...rules, "</laravel-boost-guidelines>", ""];
+  const user = {
+    "CLAUDE.md": { bom: Buffer.alloc(0), body: Buffer.from(foreign.join("\n")) },
+    "AGENTS.md": { bom, body: Buffer.from(foreign.join("\r\n")) },
+  };
+  for (const [name, { bom: prefix, body }] of Object.entries(user)) {
+    writeFileSync(path.join(cwd, name), Buffer.concat([prefix, body]));
+  }
+  console.log(`[test-pack] Guideline placement: init --yes with published CLI ${version} over existing CLAUDE.md (LF) / AGENTS.md (BOM + CRLF)`);
+  console.log(cli(baseline, "init", "--yes"));
+  const separator = Buffer.from("\n\n===\n\n<lead-protocol>");
+  const kept = {};
+  for (const [name, { bom: prefix, body }] of Object.entries(user)) {
+    const legacy = readFileSync(path.join(cwd, name));
+    const at = legacy.indexOf(separator);
+    assert.ok(at >= 0 && at + "\n\n===\n\n".length > limit, `published CLI ${version} must have appended ${name}'s block past ${limit} bytes`);
+    assert.deepEqual(legacy.subarray(0, prefix.length), prefix, `published CLI ${version} kept ${name}'s BOM`);
+    // 2.5.0 appended without touching user bytes. 2.0.3 trimmed trailing
+    // whitespace before its separator; that loss predates the candidate, which
+    // must keep exactly the user bytes the legacy file still holds.
+    kept[name] = legacy.subarray(prefix.length, at);
+    const legacyUser = version === "2.0.3" ? Buffer.from(body.toString("utf8").trimEnd()) : body;
+    assert.deepEqual(kept[name], legacyUser, `published CLI ${version} legacy layout of ${name}`);
+  }
+
+  console.log(`[test-pack] Guideline placement: update --yes (published CLI ${version} to packed candidate)`);
+  const updated = cli(bin, "update", "--yes");
+  console.log(updated);
+  for (const [name, { bom: prefix }] of Object.entries(user)) {
+    assert.match(updated, new RegExp(`${name.replace(".", "\\.")} updated \\(<lead-protocol> block moved to the top\\)`));
+    const block = `<lead-protocol>\n${readFileSync(path.join(templates, name), "utf8").trimEnd()}\n\n</lead-protocol>`;
+    const expected = Buffer.concat([prefix, Buffer.from(`${block}\n\n`), kept[name]]);
+    const actual = readFileSync(path.join(cwd, name));
+    assert.deepEqual(actual, expected, `${name}: block at the top, user and foreign bytes preserved`);
+    assert.ok(actual.indexOf("</lead-protocol>") + "</lead-protocol>".length <= limit, `${name}: block must end within the first ${limit} bytes`);
+  }
+  const before = Object.keys(user).map((name) => readFileSync(path.join(cwd, name)));
+  const repeated = cli(bin, "update", "--yes");
+  for (const name of Object.keys(user)) assert.match(repeated, new RegExp(`${name.replace(".", "\\.")} unchanged`));
+  assert.deepEqual(Object.keys(user).map((name) => readFileSync(path.join(cwd, name))), before, "repeat update must not rewrite the pointers");
+  // Issue #59 minimum: both runs warn about the Boost block in each file and
+  // name Boost's own destination key; nothing Boost owns is created.
+  for (const output of [updated, repeated]) {
+    for (const [name, key] of [["CLAUDE.md", "boost.agents.claude_code.guidelines_path"], ["AGENTS.md", "boost.agents.<agent>.guidelines_path"]]) {
+      assert.match(output, new RegExp(`${name.replace(".", "\\.")} contains a Laravel Boost guideline block`), `${name}: Laravel Boost warning`);
+      assert.ok(output.includes(key), `${name}: warning names ${key}`);
+    }
+  }
+  assert.equal(existsSync(path.join(cwd, "config")), false, "the candidate must not create Boost configuration");
+  console.log(`[test-pack] OK: legacy ${version} pointers moved to the top (LF, BOM + CRLF, foreign block > ${limit} bytes); user bytes preserved; repeat update unchanged; Laravel Boost warning on both runs`);
+}
 
 function listRelativeEntries(root, current = root) {
   const entries = [];
@@ -69,6 +268,7 @@ function runExpectFail(label, cmd, opts = {}) {
 
 
 try {
+  assertSourceSentinel(path.join(pkgRoot, ".."));
   // 1. Fresh build (tsup + template sync via onSuccess).
   run("Building", "npm run build", { cwd: pkgRoot });
 
@@ -84,8 +284,8 @@ try {
     .pop();
   const tgz = path.join(tmp, tgzName);
   console.log(`[test-pack] tarball: ${tgz}`);
-  const tarEntries = capture("Inspecting packed sentinel boundary", `tar -tzf ${q(tgz)}`);
-  if (tarEntries.split(/\r?\n/).some(entry => entry.split("/").includes(".lead-protocol-source"))) {
+  console.log("[test-pack] Inspecting packed sentinel boundary");
+  if (listTarballEntries(tgz).some(entry => entry.split("/").includes(".lead-protocol-source"))) {
     throw new Error("source sentinel leaked into tarball");
   }
   console.log("[test-pack] OK: source sentinel absent from tarball");
@@ -144,6 +344,7 @@ try {
   const target = path.join(tmp, "project");
   mkdirSync(target);
   run("init --yes", `node ${q(bin)} init --yes`, { cwd: target });
+  checkInstalledFramework(target, "clean init");
 
   assert.deepEqual(readFileSync(path.join(target, "INDEX.md")), expectedSeed);
   console.log("[test-pack] Running INDEX fixtures against the packed runtime");
@@ -179,6 +380,13 @@ try {
   }
   console.log(`[test-pack] OK: installed manifest identifies product ${installedPackage.version} and kernel ${kernelVersion}`);
 
+  const { baseline: baseline203 } = checkFrameworkUpgrade({ tmp, bin, version: "2.0.3", kernel: "2.0.1", candidate: installedManifest });
+  const { baseline: baseline250 } = checkFrameworkUpgrade({ tmp, bin, version: "2.5.0", kernel: "2.2.0", candidate: installedManifest });
+  checkLookalikeConsumerUpgrade({ tmp, baseline: baseline203, bin, candidate: installedManifest });
+  for (const [version, baseline] of [["2.0.3", baseline203], ["2.5.0", baseline250]]) {
+    checkGuidelineRelocation({ tmp, baseline, bin, version, templates: shippedTemplates });
+  }
+
   for (const relativePath of [
     path.join(".agents", "PROJECT_RULES.md"),
     path.join(".agents", "modules", "git-substrate.md"),
@@ -196,8 +404,8 @@ try {
   const gitModule = readFileSync(
     path.join(target, ".agents", "modules", "git-substrate.md"), "utf8",
   ).replace(/\r\n/g, "\n");
-  if (!/^> Version: 1\.4\.0\s*\|/m.test(gitModule)) {
-    throw new Error("installed git-substrate module must be version 1.4.0");
+  if (!/^> Version: 1\.4\.1\s*\|/m.test(gitModule)) {
+    throw new Error("installed git-substrate module must be version 1.4.1");
   }
   const isolation = gitModule.match(/^## §M-git-7\b([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1]
     .replace(/[`*]/g, "").replace(/\s+/g, " ");
@@ -231,7 +439,7 @@ try {
       if (!isolation.includes(command)) throw new Error(`installed scaffold missing example: ${command}`);
     }
   }
-  console.log("[test-pack] OK: installed git-substrate 1.4.0 includes concurrent isolation and serial opt-outs");
+  console.log("[test-pack] OK: installed git-substrate 1.4.1 includes concurrent isolation and serial opt-outs");
 
   console.log("[test-pack] OK: init created .agents/ and tagged CLAUDE.md / AGENTS.md");
 
@@ -358,6 +566,16 @@ try {
     env: { ...process.env, LEAD_PROTOCOL_TEST_BIN: bin },
   });
 
+  run("packed guideline placement contracts", `node --test ${q(path.join(pkgRoot, "test", "guideline-placement.test.mjs"))}`, {
+    cwd: tmp,
+    env: { ...process.env, LEAD_PROTOCOL_TEST_BIN: bin },
+  });
+
+  run("packed Laravel Boost warning contracts", `node --test ${q(path.join(pkgRoot, "test", "laravel-boost-warning.test.mjs"))}`, {
+    cwd: tmp,
+    env: { ...process.env, LEAD_PROTOCOL_TEST_BIN: bin },
+  });
+
   run("packed first-run instruction and consumer contracts", `node --test ${q(path.join(pkgRoot, "test", "first-run.test.mjs"))}`, {
     cwd: tmp,
     env: { ...process.env, LEAD_PROTOCOL_TEST_BIN: bin },
@@ -390,11 +608,19 @@ try {
   writeFileSync(schemaFile, schemaBytes);
   const stateSnapshot = () => listRelativeEntries(path.join(target, ".agents")).filter(name => !statSync(path.join(target, ".agents", name)).isDirectory()).map(name => [name, readFileSync(path.join(target, ".agents", name)).toString("base64")]);
   const beforeMalformed = JSON.stringify(stateSnapshot());
-  writeFileSync(quotedFile, quotedBody + "\n## Execution Evidence\nmissing JSON");
-  const malformedProcess = spawnSync(process.execPath, quotedArgs, { cwd: target, encoding: "utf8" });
-  if (malformedProcess.status === 0 || !/Malformed execution evidence/.test(malformedProcess.stderr)) throw new Error("installed CLI accepted malformed real section");
-  if (JSON.stringify(stateSnapshot()) !== beforeMalformed) throw new Error("malformed real section mutated installed project state");
-  console.log("[test-pack] OK: schema-free fenced legacy bytes preserved; malformed real section refused without state change");
+  const realSection = evidenceLib.renderEvidenceMarkdown(evidence);
+  for (const [suffix, message] of [
+    ["\n## Execution Evidence\nmissing JSON", /Malformed execution evidence JSON section/],
+    ["\n## Execution Evidence\n\n```json\n{broken}\n```\n", /Invalid execution evidence section: .*JSON/],
+    [realSection + realSection, /Duplicate execution evidence sections/],
+  ]) {
+    writeFileSync(quotedFile, quotedBody + suffix);
+    const malformedProcess = spawnSync(process.execPath, quotedArgs, { cwd: target, encoding: "utf8" });
+    // Evidence refusals share the lifecycle refusal exit code (2), not the generic failure code (1).
+    if (malformedProcess.status !== 2 || !message.test(malformedProcess.stderr)) throw new Error(`installed CLI did not refuse malformed real section with exit 2 (got ${malformedProcess.status}): ${malformedProcess.stderr}`);
+    if (JSON.stringify(stateSnapshot()) !== beforeMalformed) throw new Error("malformed real section mutated installed project state");
+  }
+  console.log("[test-pack] OK: schema-free fenced legacy bytes preserved; malformed, invalid-JSON and duplicate real sections refused with exit 2 without state change");
   for (const [label, body] of [
     ["open-backtick", "````markdown\nlegacy"],
     ["open-tilde", "~~~~markdown\nlegacy"],
@@ -412,6 +638,7 @@ try {
       console.log("UNSAFE INSTALLED WRITER SUCCESS", label, "parsed:", evidenceLib.parseEvidenceMarkdown(saved, schemasDir));
       throw new Error("installed writer accepted unsafe explicit evidence composition");
     }
+    if (rejected.status !== 2) throw new Error(`unsafe composition refusal must exit 2 (${label}, got ${rejected.status}): ${rejected.stderr}`);
     if (!/evidence/i.test(rejected.stderr) || JSON.stringify(stateSnapshot()) !== before) throw new Error("unsafe composition refusal changed installed state");
     const legacy = spawnSync(process.execPath, args, { cwd: target, encoding: "utf8" });
     if (legacy.status !== 0) throw new Error(`legacy composition refused: ${legacy.stderr}`);
@@ -432,7 +659,7 @@ try {
       const before = JSON.stringify(stateSnapshot());
       const entries = JSON.stringify(listRelativeEntries(path.join(target, ".agents")));
       const rejected = spawnSync(process.execPath, [...args, ...extra], { cwd: target, encoding: "utf8" });
-      if (rejected.status === 0 || !/evidence/i.test(rejected.stderr)) throw new Error(`installed CLI accepted hidden or duplicate embedded evidence (${label})`);
+      if (rejected.status !== 2 || !/evidence/i.test(rejected.stderr)) throw new Error(`installed CLI did not refuse hidden or duplicate embedded evidence with exit 2 (${label}, got ${rejected.status})`);
       if (JSON.stringify(stateSnapshot()) !== before || JSON.stringify(listRelativeEntries(path.join(target, ".agents"))) !== entries) throw new Error("embedded evidence refusal mutated installed state");
       embeddedCases++;
     }
@@ -452,11 +679,28 @@ try {
   const registry = path.join(target, ".agents/sessions/active_sessions.md");
   const handoffPath = path.join(target, ".agents/local/judge/codex/handoff.md");
   const beforeInvalid = [readFileSync(registry, "utf8"), readFileSync(handoffPath, "utf8"), readdirSync(receipts).join(",")];
-  writeFileSync(evidenceFile, '{"checks":[{"command":"test","result":"blocked","reason":" "}]}');
   const closeArgs = [bin, "session", "close", "--actor", "judge", "--agent", "codex", "--journal", "not-significant", "--status", "stable", "--last-action", "Evidence roundtrip verified", "--pending-step", "None", "--confirm-checklist", "--evidence", evidenceFile, "--json"];
-  const rejected = spawnSync(process.execPath, closeArgs, { cwd: target, encoding: "utf8" });
-  if (rejected.status === 0 || !/execution evidence/i.test(rejected.stderr)) throw new Error("installed CLI accepted invalid evidence");
+  const fileCheckpointArgs = [bin, "checkpoint", "--actor", "judge", "--agent", "codex", "--title", "evidence-file-refusal", "--file", checkpointBody, "--evidence", evidenceFile, "--json"];
+  // --evidence <file>: a file that was read but holds invalid JSON or schema-invalid content exits 2; a read failure exits 1.
+  const missingEvidence = path.join(target, "missing-evidence.json");
+  let fileRefusals = 0;
+  for (const [label, content, file, status, message] of [
+    ["malformed JSON", "{malformed", evidenceFile, 2, /Invalid execution evidence JSON at .*JSON/],
+    ["schema-invalid", '{"checks":[{"command":"test","result":"blocked","reason":" "}]}', evidenceFile, 2, /Invalid execution evidence: execution_evidence\/checks\/0\/reason/],
+    ["unreadable", undefined, missingEvidence, 1, /Invalid execution evidence JSON at .*ENOENT/],
+  ]) {
+    if (content !== undefined) writeFileSync(evidenceFile, content);
+    for (const args of [fileCheckpointArgs, closeArgs]) {
+      const before = JSON.stringify(stateSnapshot());
+      const entries = JSON.stringify(listRelativeEntries(path.join(target, ".agents")));
+      const refused = spawnSync(process.execPath, args.map(arg => arg === evidenceFile ? file : arg), { cwd: target, encoding: "utf8" });
+      if (refused.status !== status || !message.test(refused.stderr) || refused.stdout !== "") throw new Error(`installed ${args[1]} --evidence ${label} must exit ${status} with its message (got ${refused.status}): ${refused.stderr}`);
+      if (JSON.stringify(stateSnapshot()) !== before || JSON.stringify(listRelativeEntries(path.join(target, ".agents"))) !== entries) throw new Error(`installed ${args[1]} --evidence ${label} refusal mutated state`);
+      fileRefusals++;
+    }
+  }
   if (JSON.stringify(beforeInvalid) !== JSON.stringify([readFileSync(registry, "utf8"), readFileSync(handoffPath, "utf8"), readdirSync(receipts).join(",")])) throw new Error("invalid installed close mutated state");
+  console.log(`[test-pack] OK: ${fileRefusals} --evidence <file> refusals (malformed JSON and schema-invalid exit 2, unreadable exits 1) in checkpoint and session close; state bytes and entries unchanged`);
   writeFileSync(evidenceFile, JSON.stringify(evidence));
   const closedProcess = spawnSync(process.execPath, closeArgs, { cwd: target, encoding: "utf8" });
   if (closedProcess.status !== 0) throw new Error(closedProcess.stderr);

@@ -10,16 +10,12 @@ import pytest
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
-GENERIC_BRANCH_RULES = (
-    REPOSITORY_ROOT / ".agents" / "PROJECT_RULES.md",
-    REPOSITORY_ROOT / ".agents" / "modules" / "git-substrate.md",
-)
+GIT_MODULE = REPOSITORY_ROOT / ".agents" / "modules" / "git-substrate.md"
 VENDOR_SPECIFIC_DEFAULTS = ("`claude/*`", "`claude/<description>`")
 SPDX_LICENSE_IDENTIFIER = "# SPDX-License-Identifier: Apache-2.0"
 
 
-@pytest.mark.parametrize("rules_path", GENERIC_BRANCH_RULES)
-def test_generic_branch_examples_use_mapped_agent_slug(rules_path: Path) -> None:
+def _assert_generic_branch_examples(rules_path: Path) -> None:
     content = rules_path.read_text(encoding="utf-8")
 
     assert "`<agent-slug>/<description>`" in content
@@ -27,8 +23,16 @@ def test_generic_branch_examples_use_mapped_agent_slug(rules_path: Path) -> None
         assert vendor_default not in content
 
 
-def test_framework_python_scripts_declare_apache_license() -> None:
-    scripts_dir = REPOSITORY_ROOT / ".agents" / "scripts"
+def test_git_module_branch_examples_use_mapped_agent_slug() -> None:
+    _assert_generic_branch_examples(GIT_MODULE)
+
+
+def test_project_rules_seed_branch_examples_use_mapped_agent_slug(source_root: Path) -> None:
+    _assert_generic_branch_examples(source_root / ".agents" / "PROJECT_RULES.md")
+
+
+def test_framework_python_scripts_declare_apache_license(source_root: Path) -> None:
+    scripts_dir = source_root / ".agents" / "scripts"
 
     for script_path in sorted(scripts_dir.glob("*.py")):
         leading_lines = script_path.read_text(encoding="utf-8").splitlines()[:2]
@@ -54,7 +58,7 @@ def test_framework_python_scripts_declare_apache_license() -> None:
     r"cleanup.*status.*no.*hard reset.*broad clean.*forced removal",
 ])
 def test_concurrent_isolation_contract(contract: str) -> None:
-    content = GENERIC_BRANCH_RULES[1].read_text(encoding="utf-8")
+    content = GIT_MODULE.read_text(encoding="utf-8")
     section = re.search(r"^## §M-git-7\b(.*?)(?=^## |\Z)", content, re.M | re.S)
     assert section is not None, "Missing concurrent worktree guidance (§M-git-7)"
     prose = " ".join(section.group(1).replace("`", "").replace("**", "").split())
@@ -62,8 +66,8 @@ def test_concurrent_isolation_contract(contract: str) -> None:
 
 
 def test_concurrent_examples_use_two_directories_and_common_base() -> None:
-    content = GENERIC_BRANCH_RULES[1].read_text(encoding="utf-8")
-    assert re.search(r"^> Version: 1\.4\.0 \| Updated: 2026-09-14\b", content, re.M)
+    content = GIT_MODULE.read_text(encoding="utf-8")
+    assert re.search(r"^> Version: 1\.4\.1 \| Updated: 2026-12-20\b", content, re.M)
     for writer in ("a", "b"):
         assert f'git worktree add -b "<branch-{writer}>" "<directory-{writer}>" "<integration-base>"' in content
         assert f'git clone "<repository-url>" "<clone-{writer}>"' in content

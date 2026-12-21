@@ -1,11 +1,17 @@
 import { lstatSync } from "node:fs";
 import path from "node:path";
 
-/** Inspect each existing component without following symbolic links. No writes. */
-export function preflightPath(filePath: string, kind: "file" | "directory"): void {
+/** Inspect existing components at and below the optional boundary. No writes. */
+export function preflightPath(filePath: string, kind: "file" | "directory", boundary?: string): void {
   const absolute = path.resolve(filePath);
-  const root = path.parse(absolute).root;
-  const segments = path.relative(root, absolute).split(path.sep).filter(Boolean);
+  const root = boundary === undefined ? path.parse(absolute).root : path.resolve(boundary);
+  const relative = path.relative(root, absolute);
+  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error(`Unsafe path: outside preflight boundary ${root}: ${absolute}`);
+  }
+  const segments = relative.split(path.sep).filter(Boolean);
+  // The boundary itself is protected; only its ancestors are caller-trusted.
+  if (boundary !== undefined) segments.unshift("");
   let current = root;
   for (let i = 0; i < segments.length; i++) {
     current = path.join(current, segments[i]);

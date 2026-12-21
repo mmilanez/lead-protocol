@@ -92,9 +92,62 @@ export function integrityErrors(text: string, opts: IntegrityOptions = {}): stri
   return errors;
 }
 
+// Three accepted handoff timestamp shapes (issue #62):
+//   - legacy minute precision, no timezone (pre-existing, ambiguous timezone —
+//     a value written by this CLI before the fix was always UTC, but a
+//     manually edited one has no proven timezone; see PROTOCOL_RULES.md §P3)
+//   - legacy minute precision, explicit UTC suffix
+//   - canonical ISO 8601 UTC, with optional fractional seconds — written by
+//     the CLI since this fix
+// Each regex only confirms shape; isValidHandoffTimestamp() below also
+// requires the captured fields to form a real calendar date and clock time
+// (round-tripping through setUTCFullYear/setUTCHours is the reliable way to
+// reject e.g. 2026-02-30 or 2026-99-99 without hand-rolling calendar rules).
+const LEGACY_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
+const LEGACY_UTC_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC$/;
+const ISO_UTC_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?Z$/;
+
+// Shown with every rejected timestamp; keep identical to HANDOFF_TIMESTAMP_HINT
+// in .agents/scripts/validate_state.py.
+export const HANDOFF_TIMESTAMP_HINT =
+  "expected canonical ISO 8601 UTC 'YYYY-MM-DDTHH:MM:SSZ' (fractional seconds optional), " +
+  "'YYYY-MM-DD HH:MM UTC', or legacy 'YYYY-MM-DD HH:MM', with a real calendar date and clock time";
+
+/**
+ * True when `value` is a handoff Timestamp field Lead Protocol accepts.
+ *
+ * Validates both shape (one of the three documented forms) and calendar
+ * correctness (real month/day combination, including leap years; hour,
+ * minute and second within range). A string that merely looks like a
+ * timestamp — e.g. '2026-99-99 99:99', which matches the old digits-only
+ * regex — is rejected. Keep in sync with is_valid_handoff_timestamp() in
+ * .agents/scripts/validate_state.py.
+ */
+export function isValidHandoffTimestamp(value: string): boolean {
+  for (const pattern of [LEGACY_TIMESTAMP_RE, LEGACY_UTC_TIMESTAMP_RE, ISO_UTC_TIMESTAMP_RE]) {
+    const m = pattern.exec(value);
+    if (!m) continue;
+    const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+    const hour = Number(m[4]), minute = Number(m[5]);
+    const second = m[6] === undefined ? 0 : Number(m[6]);
+    if (year < 1 || year > 9999) return false;
+    if (month < 1 || month > 12) return false;
+    if (hour > 23 || minute > 59 || second > 59) return false;
+    const dt = new Date(0);
+    dt.setUTCFullYear(year, month - 1, day);
+    dt.setUTCHours(hour, minute, second, 0);
+    return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+  }
+  return false;
+}
+
 function createValidator() {
   const ajv = new Ajv({ allErrors: true, strict: false, validateSchema: false });
   addFormats(ajv);
+  ajv.addFormat("lead-protocol-timestamp", {
+    type: "string",
+    validate: isValidHandoffTimestamp,
+  });
   return ajv;
 }
 
@@ -218,7 +271,8 @@ export function validateHandoff(
   if (!validate(data)) {
     for (const err of validate.errors ?? []) {
       const loc = err.instancePath || "<root>";
-      result.errors.push(`${loc} — ${err.message}`);
+      const isTimestampFormat = err.keyword === "format" && (err.params as { format?: string }).format === "lead-protocol-timestamp";
+      result.errors.push(`${loc} — ${err.message}${isTimestampFormat ? ` (${HANDOFF_TIMESTAMP_HINT})` : ""}`);
     }
   }
 

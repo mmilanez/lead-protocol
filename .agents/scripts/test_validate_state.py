@@ -23,6 +23,7 @@ from validate_state import (
     has_final_newline,
     integrity_errors,
     is_pristine_handoff,
+    is_valid_handoff_timestamp,
     parse_handoff_md,
     validate_active_sessions,
     validate_decisions_jsonl,
@@ -160,6 +161,100 @@ class TestIsPristineHandoff:
 
     def test_filled_handoff_is_not_pristine(self, valid_handoff_md: str) -> None:
         assert is_pristine_handoff(valid_handoff_md) is False
+
+
+# --------------------------------------------------------------------------
+# is_valid_handoff_timestamp — issue #62
+#
+# Three accepted shapes: legacy minute precision (no timezone, ambiguous),
+# legacy minute precision with explicit UTC marker, and canonical ISO 8601
+# UTC (with or without fractional seconds). Shape alone is not enough —
+# every accepted value must also be a real calendar date and clock time.
+# --------------------------------------------------------------------------
+
+
+class TestIsValidHandoffTimestamp:
+    def test_legacy_minute_precision_is_valid(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31 00:16") is True
+
+    def test_legacy_minute_precision_with_explicit_utc_is_valid(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31 00:16 UTC") is True
+
+    def test_canonical_iso_utc_is_valid(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31T00:16:00Z") is True
+
+    def test_canonical_iso_utc_with_fractional_seconds_is_valid(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31T00:16:00.000Z") is True
+
+    def test_iso_without_z_is_rejected(self) -> None:
+        # No timezone marker at all — ambiguous and unsupported, unlike the
+        # legacy space-separated form which is grandfathered explicitly.
+        assert is_valid_handoff_timestamp("2026-10-31T00:16:00") is False
+
+    def test_offset_timezone_is_rejected(self) -> None:
+        # Only 'Z' and the legacy ' UTC' suffix are accepted — a numeric
+        # offset is an unsupported timezone form per the issue's acceptance
+        # criteria ("malformed or unsupported timezone forms").
+        assert is_valid_handoff_timestamp("2026-10-31T00:16:00+00:00") is False
+
+    def test_impossible_month_and_time_are_rejected(self) -> None:
+        # The exact reproduction from issue #62: shape matches digit-only
+        # placeholders but the calendar date and clock time do not exist.
+        assert is_valid_handoff_timestamp("2026-99-99 99:99") is False
+
+    def test_nonleap_february_29_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("2026-02-29 12:00") is False
+
+    def test_leap_year_february_29_is_valid(self) -> None:
+        assert is_valid_handoff_timestamp("2024-02-29 12:00") is True
+
+    def test_hour_24_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31 24:00") is False
+
+    def test_minute_60_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31 00:60") is False
+
+    def test_trailing_junk_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31 00:16 UTC trailing") is False
+
+    def test_date_only_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("2026-10-31") is False
+
+    def test_empty_string_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp("") is False
+
+    def test_non_string_is_rejected(self) -> None:
+        assert is_valid_handoff_timestamp(None) is False
+        assert is_valid_handoff_timestamp(20261031) is False
+
+    # Parity with the TypeScript validator (cli/src/lib/validator.ts): JS
+    # `\d` is ASCII-only and an unflagged `$` never matches before a
+    # trailing newline. Python's `\d` matches any Unicode decimal digit and
+    # `re.match(...$)` tolerates one trailing '\n', so both must be pinned.
+    @pytest.mark.parametrize(
+        "timestamp",
+        [
+            "\u0662\u0660\u0662\u0666-10-31 00:16",  # Arabic-Indic year
+            "2026-1\u0660-31 00:16",  # one Arabic-Indic digit in the month
+            "2026-10-31 \uff10\uff10:16 UTC",  # fullwidth digits in the hour
+            "2026-10-31T00:16:0\u0660Z",  # Arabic-Indic digit in the seconds
+            "2026-10-31T00:16:00.\u0660\u0660\u0660Z",  # non-ASCII fraction
+        ],
+    )
+    def test_non_ascii_digits_are_rejected(self, timestamp: str) -> None:
+        assert is_valid_handoff_timestamp(timestamp) is False
+
+    @pytest.mark.parametrize(
+        "timestamp",
+        [
+            "2026-10-31 00:16\n",
+            "2026-10-31 00:16 UTC\n",
+            "2026-10-31T00:16:00Z\n",
+            "2026-10-31T00:16:00.000Z\n",
+        ],
+    )
+    def test_trailing_newline_is_rejected(self, timestamp: str) -> None:
+        assert is_valid_handoff_timestamp(timestamp) is False
 
 
 # --------------------------------------------------------------------------
@@ -452,6 +547,58 @@ class TestValidateHandoff:
         assert len(errors) == 1
         assert "parse error" in errors[0]
 
+    @pytest.mark.parametrize(
+        "timestamp",
+        [
+            "2026-10-31 00:16",
+            "2026-10-31 00:16 UTC",
+            "2026-10-31T00:16:00Z",
+            "2026-10-31T00:16:00.000Z",
+        ],
+    )
+    def test_accepts_every_documented_timestamp_form(
+        self, tmp_path: Path, handoff_schema: dict, valid_handoff_md: str, timestamp: str
+    ) -> None:
+        # Issue #62 reproduction table: the UTC-suffixed and ISO forms were
+        # rejected by the pre-fix schema even through a real parsed handoff.
+        handoff = valid_handoff_md.replace(
+            "**Timestamp:** 2026-04-21 23:55\n", f"**Timestamp:** {timestamp}\n"
+        )
+        path = tmp_path / "handoff.md"
+        path.write_text(handoff, encoding="utf-8")
+        assert validate_handoff(handoff_schema, path) == []
+
+    @pytest.mark.parametrize(
+        "timestamp",
+        [
+            "2026-99-99 99:99",
+            "2026-02-29 12:00",
+            "2026-10-31T00:16:00",
+            "2026-10-31T00:16:00+00:00",
+            "2026-10-31",
+            # Python/TypeScript parity: the CLI rejects non-ASCII digits.
+            "\u0662\u0660\u0662\u0666-10-31 00:16",
+            "2026-1\u0660-31 00:16",
+        ],
+    )
+    def test_rejects_impossible_or_unsupported_timestamp_forms(
+        self, tmp_path: Path, handoff_schema: dict, valid_handoff_md: str, timestamp: str
+    ) -> None:
+        # Issue #62: the pre-fix schema accepted shape-only garbage like
+        # '2026-99-99 99:99' because the pattern never checked the calendar.
+        handoff = valid_handoff_md.replace(
+            "**Timestamp:** 2026-04-21 23:55\n", f"**Timestamp:** {timestamp}\n"
+        )
+        path = tmp_path / "handoff.md"
+        path.write_text(handoff, encoding="utf-8")
+        errors = validate_handoff(handoff_schema, path)
+        assert errors != []
+        assert any("timestamp" in e for e in errors)
+        # The rejection names every accepted form, so a user knows how to fix it.
+        assert any(
+            "YYYY-MM-DDTHH:MM:SSZ" in e and "YYYY-MM-DD HH:MM UTC" in e for e in errors
+        )
+
 
 # --------------------------------------------------------------------------
 # discover_pair_handoffs
@@ -533,14 +680,11 @@ class TestPreCommitFileRegex:
     def regex(self) -> re.Pattern[str]:
         return re.compile(self.PRE_COMMIT_FILES_REGEX)
 
-    def test_yaml_regex_matches_source_of_truth(self) -> None:
+    def test_yaml_regex_matches_source_of_truth(self, source_root: Path) -> None:
         """If the YAML ever changes, this test fails and forces an update.
         The source of truth is `.pre-commit-config.yaml` — the
-        file consumers copy. The test file lives at
-        `.agents/scripts/` so the yaml is two parents up."""
-        yaml_path = Path(__file__).resolve().parents[2] / ".pre-commit-config.yaml"
-        if not yaml_path.is_file():
-            pytest.skip(".pre-commit-config.yaml not found from this test tree")
+        optional file consumers can copy or customize."""
+        yaml_path = source_root / ".pre-commit-config.yaml"
         text = yaml_path.read_text(encoding="utf-8")
         # Match the exact `files:` line (no quotes-agnostic matching — if the
         # YAML rewrites the line, the test should notice).

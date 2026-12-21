@@ -132,6 +132,11 @@ lead-protocol update            # Confirm before applying
 lead-protocol update --yes      # Apply without prompting
 ```
 
+Run `update` with a new CLI before using its `session open` or `session close`
+in an existing project. Since 2.6.0 the CLI writes ISO 8601 UTC handoff
+timestamps, which the handoff schema and `validate_state.py` installed by CLI
+2.5.0 or earlier reject until `update` replaces them.
+
 Updates the nearest installation to the framework bundled with this CLI:
 `CORE_RULES.md`, `PROTOCOL_RULES.md`, `manifest.json`, `modules/`, `schemas/`,
 and `scripts/`. Existing project state (including checkpoints, sessions and the
@@ -142,8 +147,14 @@ state is never scanned, seeded or written. Framework orphans are reported and
 never deleted. Partial pre-manifest installs can be repaired by update.
 
 Both init and update refresh the first complete `<lead-protocol>` block in
-`CLAUDE.md` / `AGENTS.md`, preserving every byte outside it; when no complete
-block exists they append one without trimming user content. Missing protocol
+`CLAUDE.md` / `AGENTS.md` and keep it at the top of the file, so the boot
+procedure is read first and is the part least exposed to instruction size limits
+(Codex, for example, stops reading `AGENTS.md` after a configurable byte limit).
+A block that only whitespace precedes counts as the top and is replaced in place; a block
+found lower down, for example below another tool's managed guidelines, is moved to
+the top; when no complete block exists one is prepended. User content is never
+trimmed: the only bytes removed outside the block are the `===` separator and
+final newline that earlier CLI versions wrote around an appended block. Missing protocol
 `.gitignore` entries are appended. Repeated updates skip identical files.
 Dry-run preflights these paths too and writes nothing; its per-file listing
 covers `.agents`, with INDEX seeding, guideline blocks and `.gitignore` handled on apply.
@@ -229,14 +240,51 @@ The CLI manages `CLAUDE.md` and `AGENTS.md` using XML-style tags:
 ```
 
 - **New file** → creates with the tagged block
-- **Existing file, no tags** → appends the tagged block (your content is preserved)
-- **Existing file, has tags** → replaces content between tags (idempotent)
+- **Existing file, no tags** → prepends the tagged block (your content is preserved below it)
+- **Existing file, tags at the top** → replaces content between tags (idempotent)
+- **Existing file, tags lower down** → moves the tagged block to the top (your content is preserved, including other tools' tag blocks such as `<laravel-boost-guidelines>`)
+
+The block stays first so it is read before anything else and is the least likely
+part to be cut by instruction size limits. A UTF-8 BOM, when present, remains at
+the start of the file.
+
+When `CLAUDE.md` or `AGENTS.md` holds a complete Laravel Boost block
+(`<laravel-boost-guidelines>` … `</laravel-boost-guidelines>`, the block that
+Boost's own writer replaces), `init` and `update` print a warning that names the
+file on every run that writes guideline blocks (`update --dry-run` does not).
+The warning explains how to send Boost's guidelines to another file through
+Boost's own setting: `boost.agents.claude_code.guidelines_path` for
+`CLAUDE.md`, or `boost.agents.<agent>.guidelines_path` for each Boost agent
+that writes `AGENTS.md` (checked in laravel/boost v2.3.4 and v2.11.2). The
+warning is advisory and does not change the exit code. The CLI does not move,
+extract or rewrite the Boost block, does not create or edit `config/boost.php`,
+and does not run Artisan. Boost does not remove the old block when its
+destination changes, so delete it yourself once Boost has written the new file.
 
 ## Requirements
 
 - Node.js >= 18.0.0
 - No dependency on git, Python, or any server
 - Supported on Windows, macOS, and Linux
+
+### Package smoke test (contributors)
+
+From `cli/`, with Git and Python 3.12 (the CI version) available:
+
+```bash
+npm ci
+python -m pip install -r ../.agents/scripts/requirements-test.txt
+npm run test:pack
+```
+
+The smoke test runs state validation and pytest on the installed scaffold,
+both after a clean init and after upgrading projects initialized with published
+CLI versions. It needs npm registry access and uses `python` on `PATH` by
+default; set `PYTHON` to an interpreter path to use a different environment.
+Keep the system temporary directory outside the source checkout and other
+Lead Protocol projects so the disposable fixtures have no `.agents/` ancestor.
+CI runs this smoke on Linux, macOS, and Windows; the packed tarball is inspected
+with Node built-ins, so no system `tar` is required.
 
 ## License
 
@@ -256,3 +304,25 @@ in the existing handoff context. Publish a shared close checkpoint with durable 
 handoffs. Browser evidence is optional; unperformed checks require a reason and never imply success.
 Omission preserves legacy behavior. Empty/omitted evidence and successful state validation do not prove task
 completion or test execution. `validate` retains its handoff/decisions scope; it does not scan evidence artifacts.
+
+**Exit codes for evidence refusals.** `checkpoint` and `session close` exit **2** when they refuse evidence content,
+and write nothing. Since 2.6.0 this includes an `--evidence` file that was read but holds invalid JSON or content that
+fails the evidence schema, and, for `checkpoint`, evidence problems in the body: a duplicate `## Execution Evidence`
+section, a section without a JSON fence, invalid JSON, extra envelope keys or a schema violation. CLI 2.5.0 and earlier
+exited 1 for these. Evidence supplied both in the body and through `--evidence`, and evidence that cannot be read back
+from the serialized checkpoint (described below), already exited 2. The commands exit **1** when the `--evidence` file
+cannot be read, such as a missing path or a directory, and for internal or I/O failures, such as a missing or
+unparsable evidence schema. Messages are unchanged.
+
+**A checkpoint body with an unclosed code fence cannot take `--evidence`.** The CLI appends the canonical
+`## Execution Evidence` section after the body and, before writing anything, re-reads the final checkpoint text with
+the same fence-aware parser readers use. A fence opened in the body with a ```` ``` ```` or `~~~` line stays open until
+a closing line that uses the same character, is at least as long as the opener, and has nothing after it but spaces
+or tabs. If no such line follows, everything after the opener, including the appended section, is fenced text, and
+the evidence could not be read back from the file. The CLI therefore refuses with exit code 2 and
+`Execution evidence is not recoverable from the serialized checkpoint`. The refusal happens before any write, so the
+checkpoints directory, the session registry, and the handoff keep their exact bytes, and the body file is never
+modified. To resolve it, close the fence in the body (or remove the stray opener) and rerun the same command. The same
+fence rule applies to a section written into the body itself: a `## Execution Evidence` heading inside a fence is
+quoted text, not evidence. `session close --evidence` is not affected, because it stores evidence in the JSON close
+receipt rather than in Markdown.

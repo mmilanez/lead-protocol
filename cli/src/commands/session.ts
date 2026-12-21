@@ -1,10 +1,10 @@
-import { loadEvidence, type ExecutionEvidence } from "../lib/execution-evidence.js";
+import { EvidenceRefusal, loadEvidence, type ExecutionEvidence } from "../lib/execution-evidence.js";
 import { Command } from "commander";
 import { closeSession, LifecycleError, openSession } from "../lib/session-lifecycle.js";
 import * as ui from "../lib/ui.js";
 
 interface PairOptions { evidence?: string; actor?: string; agent?: string; signature?: string; toolSignature?: string; json?: boolean }
-function fail(error: unknown): never { const e = error as Error; ui.error(e.message); process.exit(error instanceof LifecycleError ? error.exitCode : 1); }
+function fail(error: unknown): never { const e = error as Error; ui.error(e.message); process.exit(error instanceof LifecycleError ? error.exitCode : error instanceof EvidenceRefusal ? 2 : 1); }
 
 export function registerSessionCommand(program: Command): void {
   const session = program.command("session").description("Open and close verifiable Lead Protocol sessions");

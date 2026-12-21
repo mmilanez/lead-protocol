@@ -13,6 +13,129 @@ re-stated here.
 
 ## [Unreleased]
 
+## [2.6.0] — 2026-12-20
+
+Kernel 2.3.0 (new takeover guidance for handoff timestamps); git-substrate
+module 1.4.1 (README-sync clarification). Run `update` before using the new
+CLI's session commands in an existing project; see Compatibility.
+
+### Fixed
+
+- The framework tests installed into a project now run in consumer projects.
+  Checks of the Lead Protocol release source and its canonical seeds run only
+  in the source checkout marked by `.lead-protocol-source`, and report explicit
+  skips elsewhere. Portable kernel, module, validator, migration and fixture
+  checks still run everywhere. Every previously shipped test file path is
+  kept, so `update` replaces the old copies (issue #63).
+- Handoff timestamps accept the explicit `YYYY-MM-DD HH:MM UTC` form and
+  canonical ISO 8601 UTC (`YYYY-MM-DDTHH:MM:SSZ`, optional fractional
+  seconds) in both the CLI and the Python validator. Both also check that the
+  value is a real calendar date and time, and name the accepted forms when
+  they reject one (issue #62).
+- The CLI writes handoff timestamps in the canonical ISO 8601 UTC form,
+  independent of the host time zone (issue #62).
+- `update` checks for symbolic links only in the two `.agents` installation
+  trees and below them. A symbolic link in a directory above the project no
+  longer stops the update; links at or inside the installation roots are
+  still refused before anything is written.
+- `checkpoint` refuses evidence content problems in the checkpoint body with
+  exit code 2, matching the other evidence refusals: a duplicate section, a
+  section without a JSON fence, invalid JSON, extra envelope keys, or a schema
+  violation. Messages are unchanged, nothing is written, and I/O or
+  infrastructure failures still exit 1.
+- `checkpoint` and `session close` refuse an `--evidence` file that was read
+  but holds invalid JSON or content that fails the evidence schema with exit
+  code 2, like the checkpoint body refusals. A file that cannot be read, such
+  as a missing path or a directory, and internal failures, such as a missing
+  or unparsable evidence schema, still exit 1. Messages are unchanged and
+  nothing is written.
+- `init` and `update` report what they did to `CLAUDE.md` and `AGENTS.md`:
+  created, block added at the top, block replaced, block moved to the top, or
+  unchanged. Before, a file that was not rewritten, or an existing file that
+  received a new block, was reported as created (PR #60).
+
+### Added
+
+- `.agents/scripts/requirements-test.txt` pins the Python dependencies for the
+  framework tests, and the scripts README explains how to run them.
+- The kernel's takeover rule explains how to compute elapsed time from each
+  timestamp form. The legacy form without a time zone is treated as ambiguous,
+  not assumed to be UTC.
+- The CLI README explains why a checkpoint body with an unclosed code fence
+  cannot take `--evidence`, and how to fix it. The schemas README requires the
+  fence-aware evidence parser instead of a regular expression.
+- The git-substrate module includes an opt-in GitHub Actions example for its
+  README-sync rule. No workflow file ships with the template.
+- `init` and `update` warn when `CLAUDE.md` or `AGENTS.md` holds a complete
+  Laravel Boost block (`<laravel-boost-guidelines>` …
+  `</laravel-boost-guidelines>`). The warning names the file and the Laravel
+  Boost setting that sends its guidelines to another file:
+  `boost.agents.claude_code.guidelines_path` for `CLAUDE.md`, or
+  `boost.agents.<agent>.guidelines_path` for each Boost agent that writes
+  `AGENTS.md`. It is advisory: the exit code is unchanged, the Boost block is
+  neither moved nor extracted, and the CLI does not edit `config/boost.php`
+  or run Artisan. This is the minimum asked in issue #59; automatic
+  extraction or redirection is not included.
+
+### Changed
+
+- The git-substrate README-sync rule no longer claims that the template ships
+  a CI check. The rule binds authors and reviewers whether or not a project
+  automates it.
+- The package install smoke runs on Linux, Windows and macOS, and reads the
+  packed tarball with Node built-ins instead of a system `tar`. The per-OS job
+  names replace the single `Package install smoke / Node 20` check.
+- `init` and `update` keep the `<lead-protocol>` block at the top of
+  `CLAUDE.md` and `AGENTS.md` instead of appending it after existing content.
+  A new block is added at the top, and a block found lower down, for example
+  below another tool's guidelines, is moved to the top. The boot procedure is
+  then read first and is the part least exposed to instruction size limits,
+  such as the byte limit after which Codex stops reading `AGENTS.md`
+  (PR #60, related to issue #59).
+
+### Security
+
+- The CLI development lockfile resolves the transitive `fast-uri` dependency
+  to 3.1.9 (PR #61). The published package does not bundle the lockfile.
+
+### Compatibility
+
+- No handoff timestamp that is a real date and time in a previously accepted
+  form is rejected, and historical timestamps are not rewritten. Values that
+  only matched the old shape are now refused by both validators: impossible
+  dates or times such as `2026-99-99 99:99`, non-ASCII digits, and a trailing
+  newline.
+- Run `update` with the new CLI before you use its `session open` or
+  `session close` in a project installed by CLI 2.5.0 or earlier. Until
+  `update` replaces the project's handoff schema and `validate_state.py`, the
+  ISO 8601 timestamp that the new CLI writes fails those older files:
+  `session close` still reports success, but `lead-protocol validate` and
+  `validate_state.py` then exit 1.
+- An older CLI still works in an updated project. It keeps writing the legacy
+  `YYYY-MM-DD HH:MM` form, which stays valid but is ambiguous under the
+  takeover rule. Its `validate` warns
+  `unknown format "lead-protocol-timestamp" ignored` and checks only the shape
+  of the timestamp, not the calendar date; the updated `validate_state.py`
+  checks both.
+- Scripts that expected exit code 1 from `checkpoint` for evidence content
+  problems in the body must accept exit code 2.
+- Scripts that expected exit code 1 from `checkpoint` or `session close` for
+  an `--evidence` file with invalid JSON or schema-invalid content must accept
+  exit code 2. Exit code 1 still means that the file could not be read or that
+  an internal failure occurred.
+- The first `update` of a project whose `CLAUDE.md` or `AGENTS.md` has the
+  `<lead-protocol>` block below other content moves the block to the top once;
+  later runs leave the files unchanged. Bytes outside the block are kept,
+  including other tools' tagged blocks, which stay in their order below it.
+  The only bytes removed are the `===` separator and final newline that
+  earlier CLI versions wrote around an appended block. A UTF-8 BOM stays at
+  the start of the file. Whitespace that CLI versions before 2.2.0 trimmed or
+  collapsed when they appended the block is not restored. The CLI neither
+  reads nor writes any other tool's configuration.
+- `init` and `update` print extra warning lines on standard output, on every
+  run, for each of `CLAUDE.md` and `AGENTS.md` that holds a Laravel Boost
+  block. Nothing goes to standard error and exit codes are unchanged.
+
 ## [2.5.0] — 2026-09-15
 
 Kernel 2.2.0; existing framework rule and schema revisions remain unchanged.

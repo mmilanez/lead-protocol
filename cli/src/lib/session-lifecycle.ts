@@ -16,7 +16,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { findAgentsDir } from "./project.js";
-import { validateEvidence, parseEvidenceMarkdown, renderEvidenceMarkdown, type ExecutionEvidence } from "./execution-evidence.js";
+import { EvidenceRefusal, validateEvidence, parseEvidenceMarkdown, renderEvidenceMarkdown, type ExecutionEvidence } from "./execution-evidence.js";
 import { parseHandoffMd } from "./handoff-parser.js";
 
 export class LifecycleError extends Error {
@@ -48,7 +48,11 @@ function utcCompact(date: Date): string {
 }
 
 function handoffTimestamp(date: Date): string {
-  return date.toISOString().slice(0, 16).replace("T", " ");
+  // Canonical ISO 8601 UTC, written verbatim from Date.toISOString() per
+  // issue #62 — e.g. "2026-10-31T00:16:00.000Z". Always UTC regardless of
+  // host timezone, so this already satisfies the "identical output under
+  // UTC and non-UTC host timezones" requirement without extra handling.
+  return date.toISOString();
 }
 
 function sessionId(date: Date, agent: string): string {
@@ -363,10 +367,15 @@ function openSessionUnlocked(opts: OpenSessionOptions): OpenReceipt {
   }
 }
 
+function parseCheckpointEvidence(markdown: string, schemas: string): ExecutionEvidence | undefined {
+  try { return parseEvidenceMarkdown(markdown, schemas); }
+  catch (error) { throw error instanceof EvidenceRefusal ? new LifecycleError(error.message, 2) : error; }
+}
+
 function prepareCheckpoint(opts: CheckpointOptions) {
   const agentsDir = findAgentsDir(); if (!agentsDir) throw new LifecycleError("could not locate .agents directory", 2);
   const schemas = path.join(agentsDir, "schemas");
-  const embedded = parseEvidenceMarkdown(opts.body, schemas);
+  const embedded = parseCheckpointEvidence(opts.body, schemas);
   if (embedded !== undefined && opts.evidence !== undefined) throw new LifecycleError("Supply execution evidence in the body or option, not both", 2);
   const evidence = opts.evidence === undefined ? undefined : validateEvidence(opts.evidence, schemas);
   const actualEvidence = evidence ?? embedded;
@@ -379,7 +388,7 @@ function prepareCheckpoint(opts: CheckpointOptions) {
   const content = `# Checkpoint — ${slug}\n\n> Timestamp: ${now.toISOString()}\n> Agent: ${receipt.pair.signature}\n> Actor: ${pair.actor}\n> Session: \`${receipt.sessionId}\`\n\n${opts.body.replace(/^\s+|\s+$/g, "")}\n${evidence === undefined ? "" : renderEvidenceMarkdown(evidence)}`;
   if (actualEvidence !== undefined) {
     // Validate the final markdown: trimming and legacy fences can hide or expose sections.
-    const recovered = parseEvidenceMarkdown(content, schemas);
+    const recovered = parseCheckpointEvidence(content, schemas);
     if (recovered === undefined || renderEvidenceMarkdown(recovered) !== renderEvidenceMarkdown(actualEvidence)) {
       throw new LifecycleError("Execution evidence is not recoverable from the serialized checkpoint", 2);
     }

@@ -1,6 +1,6 @@
 # PROTOCOL_RULES.md — Lead Protocol framework rules (generic)
 
-> Version: 2.2.0 | Updated: 2026-09-15
+> Version: 2.3.0 | Updated: 2026-12-20
 > Scope: Substrate-agnostic kernel. Opt-in modules live in `modules/` and are activated via `PROJECT_RULES.md §J8`.
 > This file contains no project-specific content — that lives in `PROJECT_RULES.md`.
 
@@ -122,7 +122,7 @@ Enforcement: `scripts/validate_state.py` and the CLI's `lead-protocol validate` 
 > Version: X.Y | Updated: YYYY-MM-DD
 
 **Last Agent:** [Agent signature]
-**Timestamp:** YYYY-MM-DD HH:MM
+**Timestamp:** YYYY-MM-DDTHH:MM:SSZ
 **Status:** STABLE | BLOCKED | IN_PROGRESS
 **Last Action:** <1 sentence>
 **Pending Step:** <what's next or "None">
@@ -140,7 +140,7 @@ Enforcement: `scripts/validate_state.py` and the CLI's `lead-protocol validate` 
 - [ ] `active_sessions.md` row for this session removed (if registry is in use)
 ```
 
-Schema is immutable — no agent may add sections, tables, or free paragraphs. Timestamp must include HH:MM. The session close checklist is **part of the schema** and contains exactly the eight persisted items above; each box is self-verified by the agent before closing. Unchecked boxes signal incomplete close to the next agent.
+Schema is immutable — no agent may add sections, tables, or free paragraphs. Timestamp must include minute precision at least. The CLI and ordinary-folder/manual writers emit the canonical form `YYYY-MM-DDTHH:MM:SSZ` (ISO 8601 UTC, optionally with fractional seconds — `handoff.schema.json` also accepts the legacy `YYYY-MM-DD HH:MM` and `YYYY-MM-DD HH:MM UTC` forms for backward compatibility; a historical value is never rewritten just to match the canonical form). See *Takeover rule* below for how to handle a Timestamp with no explicit timezone marker. The session close checklist is **part of the schema** and contains exactly the eight persisted items above; each box is self-verified by the agent before closing. Unchecked boxes signal incomplete close to the next agent.
 
 Branch ordering is a workflow verification, not a ninth persisted handoff field. When an active substrate requires feature branches and pull requests, verify the current branch, commits, and PR head/base directly through that substrate as described in its module (for git, see `modules/git-substrate.md §M-git-6`).
 
@@ -158,6 +158,8 @@ Projects that distribute pristine handoff templates (placeholder-populated, not 
 | Timestamp **< 30 min** + explicit human override | Proceed. Rationale: `"Forced takeover: human override"`. |
 
 Takeover is scoped to the `(actor, agent)` pair's own `handoff.md`. A peer pair's recent activity never triggers a takeover of your own handoff.
+
+**Computing "elapsed" from Timestamp.** The canonical `YYYY-MM-DDTHH:MM:SSZ` and legacy `YYYY-MM-DD HH:MM UTC` forms carry an explicit, proven UTC instant — compare directly against the current UTC time. The legacy `YYYY-MM-DD HH:MM` form (no timezone marker) has **no proven timezone**: a value the Lead Protocol CLI wrote before version 2.6.0 was always UTC, but a value a human typed by hand in an ordinary-folder/manual workflow could be in any local timezone. Do not silently assume UTC (or the current machine's local timezone) for that form. When the elapsed-time computation and its assumed timezone materially change which branch of the table above applies (i.e., the value could plausibly be `< 30 min ago` under one timezone assumption and `≥ 30 min ago` under another), corroborate with an independent signal before concluding interrupted vs. still-active — e.g. the file's own modification time, the last `decisions.jsonl` entry's timestamp (always explicit ISO 8601), or asking the human. When every plausible timezone assumption agrees on the same branch, proceed on that branch without further corroboration.
 
 ### Recovery mode
 
